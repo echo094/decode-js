@@ -7,6 +7,8 @@ import {
   casesOf,
   twoArmed,
   armOrder,
+  literalOf,
+  compareInto,
 } from './models.js'
 
 test.each(['structured', 'dispatch'])(
@@ -207,4 +209,105 @@ test('retains a catch dispatch when a typed case installs a handler', () => {
   expect(context.RESULT).toBe('boom')
   expect(output).toContain('catch (__recovered_error)')
   expect(output).toContain('switch (__recovered_handler.register)')
+})
+
+// `i = i + 1`, the register 5 holding 1.
+const step = {
+  kind: 'assign',
+  destination: 0,
+  value: { kind: 'binary', operator: '+', left: 0, right: 5 },
+}
+
+// `while (i < 3) { body }` with i from 0: the body ends in an `if` whose arms each jump to the head.
+const loopEndingInIf = (body) =>
+  casesOf(
+    [
+      literalOf(0, 0),
+      literalOf(3, 1),
+      literalOf(1, 5),
+      compareInto(2, '<', 0, 1),
+      { kind: 'branch', condition: 2, when: 'false', target: 5 + body.length },
+      ...body,
+      { kind: 'global-write', name: 'RESULT', source: 0 },
+      { kind: 'return', source: 0 },
+    ],
+    6,
+  )
+
+test.each([
+  // `if (i < 1) { A = i; i++ } else { B = i; i++ }`: both arms keep code.
+  [
+    'both arms keep code',
+    [
+      literalOf(1, 3),
+      compareInto(4, '<', 0, 3),
+      { kind: 'branch', condition: 4, when: 'false', target: 11 },
+      { kind: 'global-write', name: 'A', source: 0 },
+      step,
+      { kind: 'jump', target: 3 },
+      { kind: 'global-write', name: 'B', source: 0 },
+      step,
+      { kind: 'jump', target: 3 },
+    ],
+    'if (__recovered_r_0_0 < 1) {',
+    { A: 0, B: 2 },
+  ],
+  // `i++; if (i < 2) continue; B = i`: the arm that only goes back is not written.
+  [
+    'an arm only goes back',
+    [
+      step,
+      literalOf(2, 3),
+      compareInto(4, '<', 0, 3),
+      { kind: 'branch', condition: 4, when: 'false', target: 10 },
+      { kind: 'jump', target: 3 },
+      { kind: 'global-write', name: 'B', source: 0 },
+      { kind: 'jump', target: 3 },
+    ],
+    'if (!(__recovered_r_0_0 < 2)) {',
+    { A: null, B: 3 },
+  ],
+])(
+  'a loop body ending in an if writes no continue where its arms end: %s',
+  (name, body, head, globals) => {
+    const { output } = emitVmSwitchProgram(loopEndingInIf(body))
+    expect(output).toContain('while (__recovered_r_0_0 < 3) {')
+    expect(output).toContain(head)
+    expect(output).not.toContain('continue')
+    const context = { A: null, B: null, RESULT: null }
+    context.globalThis = context
+    runSource(output, context)
+    expect(context).toMatchObject({ ...globals, RESULT: 3 })
+  },
+)
+
+// `for (i = 0; i < 3; i++) { if (i < 2) { if (i === 0) continue; X = i } if (i > 0) { Y = i } }`:
+// the early `continue` makes the update the loop's continue target, where the last `if`'s empty
+// arm closes; its other arm's `continue` and the one the walk writes after it both end the body.
+test('a back edge the body ends with is dropped, and then the one it uncovers', () => {
+  const body = [
+    literalOf(2, 3),
+    compareInto(4, '<', 0, 3),
+    { kind: 'branch', condition: 4, when: 'false', target: 13 },
+    literalOf(0, 3),
+    compareInto(4, '===', 0, 3),
+    { kind: 'branch', condition: 4, when: 'false', target: 12 },
+    { kind: 'jump', target: 18 },
+    { kind: 'global-write', name: 'X', source: 0 },
+    literalOf(0, 3),
+    compareInto(4, '>', 0, 3),
+    { kind: 'branch', condition: 4, when: 'false', target: 18 },
+    { kind: 'global-write', name: 'Y', source: 0 },
+    { kind: 'jump', target: 18 },
+    step,
+    { kind: 'jump', target: 3 },
+  ]
+  const { output } = emitVmSwitchProgram(loopEndingInIf(body))
+  expect(output).toMatch(/^\s*for \(/m)
+  expect(output.match(/continue;/g)).toHaveLength(1)
+  expect(output).toMatch(/globalThis\["Y"\] = __recovered_r_0_0;\s*\}\s*\}/)
+  const context = { X: null, Y: null, RESULT: null }
+  context.globalThis = context
+  runSource(output, context)
+  expect(context).toMatchObject({ X: 1, Y: 2, RESULT: 3 })
 })

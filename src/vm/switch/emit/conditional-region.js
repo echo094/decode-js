@@ -27,6 +27,7 @@ export class ConditionalRegions {
       stops: new Set([...stopIds, merge]),
       context,
     }
+    this.closeAtLoopTransfers([branch, fallthrough], merge, context)
     const open = [branch, fallthrough].filter((path) => !path.terminated)
     const nextIds = new Set(open.map(({ nextBlockId }) => nextBlockId))
     const closes =
@@ -40,6 +41,26 @@ export class ConditionalRegions {
     if (!open.length)
       return { statements, nextBlockId: merge, terminated: true }
     return { statements, nextBlockId: [...nextIds][0], terminated: false }
+  }
+
+  // Arms that go on to different blocks: one that goes on to an enclosing loop's exit or continue
+  // target other than the merge ends there, as the jump into it would (a `break` or `continue`),
+  // and the others meet at the merge. A loop whose first-pass update a flag fold moved writes this:
+  // its `if` leaves the loop on one arm and enters the update on the other, where unfolded that arm
+  // was a `continue`. Arms that already meet are left as they are.
+  closeAtLoopTransfers(arms, merge, context) {
+    const open = arms.filter((arm) => !arm.terminated)
+    if (new Set(open.map(({ nextBlockId }) => nextBlockId)).size < 2) return
+    for (const arm of open) {
+      if (arm.nextBlockId === merge) continue
+      const transfer = this.state.loopTransfer(context, arm.nextBlockId)
+      if (!transfer) continue
+      arm.statements = [
+        ...arm.statements,
+        this.state.transferTo(transfer.kind, transfer.loop, context),
+      ]
+      arm.terminated = true
+    }
   }
 
   // The region's test block, marked; a conditional's test ends in a branch.
@@ -92,12 +113,17 @@ export class ConditionalRegions {
     return id
   }
 
+  // A loop's continue target is a stop as its head and end are: arms that each `continue` there
+  // close at it.
   isStructuredStop(merge, stopIds, context) {
     return (
       merge === null ||
       stopIds.has(merge) ||
       context.loops.some(
-        (loop) => loop.headerBlockId === merge || loop.exitTargets.has(merge),
+        (loop) =>
+          loop.headerBlockId === merge ||
+          loop.continueBlockId === merge ||
+          loop.exitTargets.has(merge),
       )
     )
   }

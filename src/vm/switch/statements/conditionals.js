@@ -10,7 +10,11 @@ import {
 
 // Conditional regions: where a test's two arms close, and the `if` statements they form.
 
-const NO_HOLDING = Object.freeze({ ends: new Set(), inner: new Set() })
+const NO_HOLDING = Object.freeze({
+  ends: new Set(),
+  inner: new Set(),
+  merges: new Set(),
+})
 
 // The heads, ends and trailing-run heads of every loop whose body holds `id`.
 export function loopStops(loops, id) {
@@ -123,21 +127,22 @@ function layoutEnds(tries, id) {
 }
 
 // The arms' walk: normal edges plus each catch setup's edge to its catch, and the jump-step
-// resolver over normal edges.
-export function armWalk(blocks, graph) {
+// resolver over normal edges, which stops at the loop heads (`heads`).
+export function armWalk(blocks, graph, heads) {
   const normal = normalAdjacency(graph.adjacency)
   return {
     adjacency: armAdjacency(graph, blocks, normal),
-    throughJumps: jumpStepResolver(blocks, normal),
+    throughJumps: jumpStepResolver(blocks, normal, heads),
   }
 }
 
 // A test's bounds: its enclosing stops, and those of the labeled blocks holding it. Inside a
 // labeled block its end is a break, and inside its conditional that one's merge is a stop as well,
-// so a test there closes without reading through the block's end.
-function holdingStops(id, enclosing, labeled, dom) {
+// so a test there closes without reading through the block's end. The merges of the conditionals
+// holding the test, no stops, tell which of its arms goes on.
+function holdingStops(id, enclosing, labeled, conditionals, dom) {
   const { stops, tryEnd } = enclosing.get(id)
-  const holding = { ends: new Set(), inner: new Set() }
+  const holding = { ends: new Set(), inner: new Set(), merges: new Set() }
   const blockStops = []
   for (const row of labeled) {
     if (!dom.dominates(row.headBlockId, id)) continue
@@ -150,7 +155,15 @@ function holdingStops(id, enclosing, labeled, dom) {
     for (const end of row.endBlockIds) holding.ends.add(end)
     for (const stop of inner) holding.inner.add(stop)
   }
-  return { stops: new Set([...stops, ...blockStops]), tryEnd, holding }
+  const bounds = new Set([...stops, ...blockStops])
+  for (const { testBlockId, mergeBlockId: merge } of conditionals)
+    if (
+      dom.dominates(testBlockId, id) &&
+      !dom.dominates(merge, id) &&
+      !bounds.has(merge)
+    )
+      holding.merges.add(merge)
+  return { stops: bounds, tryEnd, holding, dom }
 }
 
 // The blocks an arm reaches from `start` without entering a stop, and the stops it reaches; an
@@ -186,15 +199,19 @@ export function closeConditional(test, walk, bounds) {
     arms.fallthrough.blocks.has(id),
   )
   if (!common.length) return closeApart(test, arms, walk.throughJumps, bounds)
-  return firstShared(test.testBlockId, arms, common, walk)
+  return firstShared(test.testBlockId, arms, common, walk, bounds.stops)
 }
 
 // Arms that never meet: an arm that starts at a stop closes the statement there; a fallthrough arm
 // that reaches `tryEnd` while the other does not, does not end inside the statement, so the
-// statement closes at that end; otherwise the fallthrough arm is the consequent and the branch
-// target, the else-or-end, is the end.
+// statement closes at that end; otherwise the arm that transfers is the consequent and the other
+// arm's target, the else-or-end, is the end. An arm transfers when it never completes: it
+// reaches no stop and no block the test does not dominate (`bounds.dom`, when given), or when the
+// other arm goes on to where a conditional holding the test closes and it does not: it leaves that
+// conditional, whatever it reaches. The fallthrough arm is taken as the transferring one unless
+// only it completes.
 function closeApart(test, { branch, fallthrough }, throughJumps, bounds) {
-  const { stops, tryEnd = null, holding = NO_HOLDING } = bounds
+  const { stops, tryEnd = null, holding = NO_HOLDING, dom = null } = bounds
   const sharedStops = [...branch.ends].filter((id) => fallthrough.ends.has(id))
   if (sharedStops.length === 1)
     return {
@@ -228,6 +245,24 @@ function closeApart(test, { branch, fallthrough }, throughJumps, bounds) {
       proof:
         'the arms never meet: one breaks the labeled block holding them, the other completes',
     }
+  if (dom) {
+    const owned = (id) => dom.dominates(test.testBlockId, id)
+    const runsOn = (arm, start) =>
+      arm.ends.size > 0 || [start, ...arm.blocks].some((id) => !owned(id))
+    const goesOn = (arm) =>
+      [...holding.inner].some((id) => arm.ends.has(id)) ||
+      [...holding.merges].some((id) => arm.blocks.has(id))
+    if (
+      (goesOn(fallthrough) && !goesOn(branch)) ||
+      (runsOn(fallthrough, test.fallthroughId) &&
+        !runsOn(branch, test.branchId))
+    )
+      return {
+        merge: test.fallthroughId,
+        proof:
+          'the arms never meet: the branch arm transfers, the fallthrough arm completes',
+      }
+  }
   return {
     merge: fallback,
     proof:
@@ -235,8 +270,16 @@ function closeApart(test, { branch, fallthrough }, throughJumps, bounds) {
   }
 }
 
-// The common block dominating every other, over the test and its arms only.
-function firstShared(testBlockId, { branch, fallthrough }, common, walk) {
+// The common block dominating every other, over the test and its arms only, followed through its
+// jump steps up to a stop or a loop head: a loop in an arm leaves through jump steps to where they
+// lead (`loopExit`), so the statement closes there too, not at a step the loop runs past.
+function firstShared(
+  testBlockId,
+  { branch, fallthrough },
+  common,
+  walk,
+  stops,
+) {
   const inside = new Set([testBlockId, ...branch.blocks, ...fallthrough.blocks])
   const { dom } = dominators(
     inside,
@@ -255,10 +298,11 @@ function firstShared(testBlockId, { branch, fallthrough }, common, walk) {
       shared.every((id) => dom.dominates(candidate, id)),
     ) ?? null
   // A jump step runs nothing: on one route into the merge it hides no statement.
+  const first =
+    firstOf(common) ??
+    firstOf(common.filter((id) => walk.throughJumps(id) === id))
   return {
-    merge:
-      firstOf(common) ??
-      firstOf(common.filter((id) => walk.throughJumps(id) === id)),
+    merge: first && walk.throughJumps(first, stops),
     proof: 'the merge is the first block both arms reach before a transfer',
   }
 }
@@ -312,16 +356,26 @@ function exitRow(test, end, merge, next, stops) {
 
 // A conditional closes where the walk returns to its depth. A test that infers a labeled exit adds
 // its row; a new block's end is a stop for the tests inside it, so the passes repeat until no row
-// is added. A row added in a pass bounds the tests after it in that pass.
+// is added. A row added in a pass bounds the tests after it in that pass. A test closes after every
+// test holding it, since those dominate it.
 export function closeConditionals(tests, enclosing, walk, labeled, dom) {
   const rows = [...labeled]
+  const outermostFirst = tests.toSorted(
+    (left, right) => dom.depth(left.testBlockId) - dom.depth(right.testBlockId),
+  )
   let conditionals
   let count
   do {
     count = rows.length
     conditionals = []
-    for (const test of tests) {
-      const bounds = holdingStops(test.testBlockId, enclosing, rows, dom)
+    for (const test of outermostFirst) {
+      const bounds = holdingStops(
+        test.testBlockId,
+        enclosing,
+        rows,
+        conditionals,
+        dom,
+      )
       const closed = closeConditional(test, walk, bounds)
       const exit = closed.merge ? null : labeledExit(test, walk, bounds)
       if (exit) rows.push(exit.row)

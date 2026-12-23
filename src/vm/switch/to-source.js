@@ -10,6 +10,7 @@ import {
 import { functionHead, functionName, functionNode } from './model/operations.js'
 import { decline } from './model/model.js'
 import { emitStructuredFunction } from './emit/structured-emitter.js'
+import { neededLabel } from './emit/tail-transfers.js'
 import { RegisterVariables, WebVariables } from './emit/variables.js'
 import { planStatements } from './statements/plan-statements.js'
 import { solveControl } from './model/control.js'
@@ -368,8 +369,7 @@ export function emitVmSwitchProgram(model, { dispatch = false } = {}) {
 /**
  * A region model written as statements of its host: the root frame, structured, inside a block
  * labeled `label` whose `break label` is the region's exit. The registers are declared with `let`
- * at the block's head, so they stay inside it. A last `break label` is dropped, then the label if
- * nothing breaks it, then the block itself when it declares nothing lexical. Returns the host's
+ * at the block's head, so they stay inside it. The label is dropped if nothing breaks it, then the block itself when it declares nothing lexical. Returns the host's
  * statements with the planner's rows and the simplification proofs, or throws a `vm-switch`
  * refusal.
  */
@@ -382,7 +382,7 @@ export function emitVmSwitchRegion(model, { label }) {
     decline('invalid-region', 'A region enumerates through no helper')
   const tree = t.file(t.program([labeled]))
   writeForClauses(tree)
-  const statements = unwrapRegion(labeled)
+  const statements = neededLabel(labeled)
   // The fresh parse checks the region in a function of its own: its `return`s are its host's.
   parseEmittedJavaScript(
     generate(
@@ -406,26 +406,6 @@ export function emitVmSwitchRegion(model, { label }) {
         program.functionSimplifications[0]?.deadDefinitions ?? [],
     },
   }
-}
-
-// The host statements of a region's labeled block.
-function unwrapRegion(labeled) {
-  const name = labeled.label.name
-  const body = labeled.body.body
-  if (t.isBreakStatement(body.at(-1)) && body.at(-1).label?.name === name)
-    body.pop()
-  let broken = false
-  t.traverseFast(labeled.body, (node) => {
-    if (t.isBreakStatement(node) && node.label?.name === name) broken = true
-  })
-  if (broken) return [labeled]
-  const lexical = body.some(
-    (node) =>
-      (t.isVariableDeclaration(node) && node.kind !== 'var') ||
-      t.isClassDeclaration(node) ||
-      t.isFunctionDeclaration(node),
-  )
-  return lexical ? [labeled.body] : body
 }
 
 // The compiler writes `for (init; test; update) body` as `init; while (test) { body; update }`

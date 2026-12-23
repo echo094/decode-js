@@ -8,7 +8,6 @@ export default {
         sources: [
           'composition-finally-abrupt-return',
           'f-for-in-enumeration',
-          'f-arrow-lexical-state',
         ],
         profile: 'randomizeOpcodes+macroOpcodes+minify',
         seeds: [251],

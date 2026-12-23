@@ -1,6 +1,12 @@
 import { test, expect } from 'vitest'
 import { emitVmSwitchProgram } from '../../../../../src/vm/switch/to-source.js'
-import { runSource, casesOf, switchInFunction, runSwitch } from '../models.js'
+import {
+  runSource,
+  casesOf,
+  switchInFunction,
+  runSwitch,
+  runRoutes,
+} from '../models.js'
 
 test("a switch's own break past a later clause takes no labeled block", () => {
   // The compiler's `switch (X) { case 1: R = 'one'; break; case 2: A = 'two'; case 3: B = 'three';
@@ -145,3 +151,75 @@ test('`case g():` keeps the call in its label, and the compare goes', () => {
   // G runs only when case 1 misses, as the chain runs it.
   expect(calls).toEqual([2, 3])
 })
+
+test.each([
+  [
+    'the default',
+    19,
+    21,
+    [
+      ['R1', 'T', 'E'],
+      ['R2', 'T', 'E'],
+      ['D', 'E'],
+    ],
+  ],
+  [
+    'a case',
+    21,
+    19,
+    [
+      ['R1', 'T', 'E'],
+      ['R2', 'E'],
+      ['D', 'T', 'E'],
+    ],
+  ],
+])(
+  'a tail two clauses share follows the switch where another clause skips it: %s',
+  (name, afterCase2, afterDefault, written) => {
+    // `L: { switch (X) { case 1: R1; break; case 2: R2; break; default: D; break L; } T; } E;`, or
+    // with the `break L` in case 2: no clause can hold T, so the switch ends there.
+    const value = (destination, literal) => ({
+      kind: 'assign',
+      destination,
+      value: { kind: 'literal', value: literal },
+    })
+    const write = (global) => [
+      value(1, global),
+      { kind: 'global-write', name: global, source: 1 },
+    ]
+    const test = (literal, miss) => [
+      value(1, literal),
+      {
+        kind: 'assign',
+        destination: 2,
+        value: { kind: 'binary', operator: '===', left: 0, right: 1 },
+      },
+      { kind: 'branch', condition: 2, when: 'false', target: miss },
+    ]
+    const operations = [
+      { kind: 'global-read', destination: 0, name: 'X' },
+      ...test(1, 5),
+      { kind: 'jump', target: 10 },
+      ...test(2, 9),
+      { kind: 'jump', target: 13 },
+      { kind: 'jump', target: 16 },
+      ...write('R1'),
+      { kind: 'jump', target: 19 },
+      ...write('R2'),
+      { kind: 'jump', target: afterCase2 },
+      ...write('D'),
+      { kind: 'jump', target: afterDefault },
+      ...write('T'),
+      ...write('E'),
+      { kind: 'return', source: 1 },
+    ]
+    const { output } = emitVmSwitchProgram(casesOf(operations, 3))
+    expect(output).toContain('switch (')
+    expect(output.match(/= "T"/g)).toHaveLength(1)
+    runRoutes(
+      output,
+      ['R1', 'R2', 'D', 'T', 'E'],
+      written.map((names, index) => [{ X: index + 1 }, names]),
+    )
+  },
+)

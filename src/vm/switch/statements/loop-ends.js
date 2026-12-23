@@ -175,12 +175,13 @@ export class LoopEnds {
         adjacency: this.view.normalEdges,
         throughJumps: this.view.throughJumps,
       },
-      { stops },
+      { stops, dom: this.view.dom },
     )
     return merge && merge !== head ? merge : null
   }
 
-  // A loop test's exit: its one target outside the cycle, through jump-only blocks.
+  // A loop test's exit: its one target outside the cycle, through jump-only blocks up to a loop
+  // head, where an enclosing loop's next pass starts.
   loopExit(id, cycle) {
     const next = this.view.normalNext(id)
     const kind = this.view.lastLeaf(id).operation.kind
@@ -190,7 +191,11 @@ export class LoopEnds {
     if (outside.length !== 1) return null
     let target = outside[0]
     const seen = new Set()
-    while (this.view.jumpOnly(target) && !seen.has(target)) {
+    while (
+      this.view.jumpOnly(target) &&
+      !this.view.loopHeads.has(target) &&
+      !seen.has(target)
+    ) {
       seen.add(target)
       const following = this.view.normalNext(target)
       if (following.length !== 1 || cycle.has(following[0])) break
