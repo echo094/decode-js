@@ -391,6 +391,28 @@ class SingleUseFolder {
       .every((pc) => this.mayPass(tree, pc, stack))
   }
 
+  // Whether the producer at `producerPc` can fold without running code before an unfolded slot of
+  // the use read ahead of its own: the use reads such a slot when it runs, after the producer;
+  // folded, the producer runs after it, so code it runs must not change a captured register it
+  // reads.
+  keepsEarlierSlots(usePc, slots, producerPc, folds) {
+    const tree = this.treeOf(producerPc)
+    if (!tree.throws && !tree.writesState) return true
+    const register = this.destination(producerPc)
+    const use = this.byPc.get(usePc)
+    return !slots
+      .slice(
+        0,
+        slots.findIndex((item) => item.register === register),
+      )
+      .some(
+        (item) =>
+          !folds.has(item.register) &&
+          !this.literals.read(use, item.register) &&
+          this.localCaptureRegisters.has(item.register),
+      )
+  }
+
   decide(usePc) {
     if (this.decided.has(usePc)) return
     this.decided.add(usePc)
@@ -415,7 +437,8 @@ class SingleUseFolder {
     chain.forEach((producerPc, index) => {
       if (
         this.foldable(usePc, slots, chain, index, folds) &&
-        this.keepsOrder(slots, chain, index, folds, stack)
+        this.keepsOrder(slots, chain, index, folds, stack) &&
+        this.keepsEarlierSlots(usePc, slots, chain[index], folds)
       )
         folds.set(this.destination(producerPc), producerPc)
     })

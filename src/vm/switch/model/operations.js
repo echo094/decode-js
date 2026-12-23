@@ -308,8 +308,9 @@ export function destinationRegister(instruction) {
  * The literal reads of one function's cases. `at(pc, register)` is the one literal every definition
  * reaching `register` at reachable `pc` holds, as `{ value }`, or null: each reaching definition must
  * be a case's write whose solved values are a single literal, every origin of it a literal assign;
- * an entry value, a route write or a captured register is not. `read(instruction, register)` is
- * whether that operand read reads such a literal.
+ * an entry value, a route write, a captured register or a copy of one is not: a closure may write a
+ * captured register at any call, which no reaching definition records. `read(instruction,
+ * register)` is whether that operand read reads such a literal.
  */
 export class LiteralReads {
   constructor(instructions, solved) {
@@ -319,8 +320,24 @@ export class LiteralReads {
     this.localCaptureRegisters = localCaptureRegisterSet(instructions)
   }
 
+  // Whether `register` at `pc` is a captured register or may hold a copy of one's value, however
+  // many copies back. `seen` holds the definitions already followed.
+  fromCapture(pc, register, seen = new Set()) {
+    if (this.localCaptureRegisters.has(register)) return true
+    const ids = this.solved.reachingDefinitions.get(pc)?.[register] ?? []
+    return [...ids].some((id) => {
+      if (seen.has(id)) return false
+      seen.add(id)
+      const from = this.solved.definitions.get(id)?.pc
+      const value = this.byPc.get(from)?.operation.value
+      return (
+        value?.kind === 'register' && this.fromCapture(from, value.index, seen)
+      )
+    })
+  }
+
   at(pc, register) {
-    if (!this.reachablePcs.has(pc) || this.localCaptureRegisters.has(register))
+    if (!this.reachablePcs.has(pc) || this.fromCapture(pc, register))
       return null
     const ids = this.solved.reachingDefinitions.get(pc)?.[register]
     if (!ids || ids.size === 0) return null
