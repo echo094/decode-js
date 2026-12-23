@@ -50,7 +50,7 @@ test('a nested exit past a tail of several blocks ends its labeled block where t
 test.each([
   [
     // `var i = 0; while (i < N) i = i + 1; RESULT = i;`, the same code as `for (i = 0; i < N; i++);`:
-    // the write before the loop and the body's last write of the test's register are its clauses.
+    // the driver writes the `while`; a decoder writes its clauses after (`writeForClauses`).
     'a top test whose run is one expression',
     [
       { kind: 'global-read', destination: 1, name: 'N' },
@@ -61,7 +61,7 @@ test.each([
       { kind: 'jump', target: 2 },
       ...loopEndOps,
     ],
-    'for (__recovered_r_0_0 = 0; __recovered_r_0_0 < __recovered_r_0_1; __recovered_r_0_0 = __recovered_r_0_0 + 1) {}',
+    'while (__recovered_r_0_0 < __recovered_r_0_1) {',
     [
       [{ N: 3 }, 3],
       [{ N: 0 }, 0],
@@ -82,7 +82,7 @@ test.each([
       { kind: 'jump', target: 3 },
       ...loopEndOps,
     ],
-    'for (__recovered_r_0_0 = 0; ',
+    'while (__recovered_r_0_0 < ',
     [
       [{ N: 5, S: 2 }, 2],
       [{ N: 1, S: 3 }, 1],
@@ -105,7 +105,7 @@ test.each([
       { kind: 'jump', target: 3 },
       ...loopEndOps,
     ],
-    'for (__recovered_r_0_0 = 0; __recovered_r_0_0 < __recovered_r_0_1; __recovered_r_0_0 = __recovered_r_0_0 + 1) {',
+    'while (__recovered_r_0_0 < __recovered_r_0_1) {',
     [
       [{ N: 3, S: 9 }, 3],
       [{ N: 3, S: 1 }, 1],
@@ -123,7 +123,7 @@ test.each([
       { kind: 'jump', target: 2 },
       ...loopEndOps,
     ],
-    'for (__recovered_r_0_0 = 0; !(__recovered_r_0_0 >= __recovered_r_0_1); __recovered_r_0_0 = __recovered_r_0_0 + 1) {}',
+    'while (!(__recovered_r_0_0 >= __recovered_r_0_1)) {',
     [
       [{ N: 3 }, 3],
       [{ N: 0 }, 0],

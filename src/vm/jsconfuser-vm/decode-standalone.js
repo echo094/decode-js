@@ -1,10 +1,11 @@
 import { parse } from '@babel/parser'
+import { generate } from '@babel/generator'
 import * as t from '@babel/types'
 import { accepted, refused, unwrap } from './standalone-contract.js'
 import { diagnoseStandaloneInput } from './diagnose-standalone.js'
 import { numericToVmSwitch } from './numeric-to-vm-switch.js'
 import { decline as declineVmSwitch } from '../switch/model/model.js'
-import { emitVmSwitchProgram } from '../switch/to-source.js'
+import { emitVmSwitchProgram, writeForClauses } from '../switch/to-source.js'
 
 const STANDALONE_SCHEMA = 'jsconfuser-vm-standalone.v3'
 const RESIDUE_IDENTIFIERS = new Set([
@@ -52,7 +53,10 @@ export function diagnoseStandalone(source) {
     const model = unwrap(diagnoseStandaloneInput(source))
     const switchModel = numericToVmSwitch(model)
     const emitted = emitVmSwitchProgram(switchModel)
-    validateNumericVmResidue(emitted.output)
+    // No later stage of this decoder reads the loops, so they take their clauses now.
+    writeForClauses(emitted.tree)
+    const output = generate(emitted.tree).code
+    validateNumericVmResidue(output)
     const result = {
       schemaVersion: STANDALONE_SCHEMA,
       parseOnly: true,
@@ -63,7 +67,7 @@ export function diagnoseStandalone(source) {
       wordCount: model.wordcode.wordCount,
       instructionCount: model.wordcode.instructionCount,
       functionCount: model.functions.functions.length,
-      output: emitted.output,
+      output,
       simplification: {
         ...emitted.simplification,
         schemaVersion: 'jsconfuser-vm-simplification.v1',

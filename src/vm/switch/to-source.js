@@ -340,7 +340,6 @@ export function emitVmSwitchProgram(model, { dispatch = false } = {}) {
   const eliminated = functionSimplifications.flatMap(
     ({ copies: proofs, deadDefinitions }) => [...proofs, ...deadDefinitions],
   )
-  writeForClauses(tree)
   const output = generate(tree).code
   // A fresh parse of the printed program checks what the builders do not: early errors such as a
   // transfer to a label no statement holds.
@@ -380,8 +379,6 @@ export function emitVmSwitchRegion(model, { label }) {
   const labeled = program.render(program.root, [])
   if (program.enumerationHelper)
     decline('invalid-region', 'A region enumerates through no helper')
-  const tree = t.file(t.program([labeled]))
-  writeForClauses(tree)
   const statements = neededLabel(labeled)
   // The fresh parse checks the region in a function of its own: its `return`s are its host's.
   parseEmittedJavaScript(
@@ -408,14 +405,20 @@ export function emitVmSwitchRegion(model, { label }) {
   }
 }
 
-// The compiler writes `for (init; test; update) body` as `init; while (test) { body; update }`
-// when no `continue` enters the update, so the two read alike in the program. A loop is written
-// with its clauses when the statement before it writes a register its test reads and its body's
-// last statement writes that register again, and no `continue` in the body targets the loop: such
-// a continue skips the body's last write, which an update would run. A loop that already has its
-// update (a continue target) takes the write before it as its init when the update writes that
-// register. Moving a statement into `init` or `update` keeps its evaluation where it was.
-function writeForClauses(tree) {
+/**
+ * The compiler writes `for (init; test; update) body` as `init; while (test) { body; update }`
+ * when no `continue` enters the update, so the two read alike in the program. Over a tree, a loop
+ * is written with its clauses when the statement before it (or its label) writes a name `x` with
+ * `=`, its test reads `x` and its body's last statement writes `x` again (`=`, an `op=`, `++` or
+ * `--`). It stays a `while` when a `continue` in the body targets it, since such a continue skips
+ * the body's last write, which an update would run, or when that write reads a name the body
+ * declares lexically, which the update would leave. A loop that already has its update (a
+ * continue target) takes the write before it as its init when the update writes `x`. Moving a
+ * statement into `init` or `update` keeps its evaluation where it was. The emit drivers do not
+ * run it: each decoder runs it over its output once no stage of its own reads the loops as
+ * `while`s (js-confuser-vm's right after emission, fymodule's after its last stage).
+ */
+export function writeForClauses(tree) {
   traverse(tree, {
     'Program|BlockStatement|SwitchCase': {
       exit(path) {
@@ -432,16 +435,17 @@ function foldForClauses(container, key) {
     const statement = statements[index]
     const labeled = t.isLabeledStatement(statement)
     const loop = labeled ? statement.body : statement
-    const register = registerWritten(statements[index - 1])
-    if (register === null) continue
+    const name = nameWritten(statements[index - 1], false)
+    if (name === null) continue
     const loopPath = container.get(`${key}.${index}${labeled ? '.body' : ''}`)
     let replacement = null
     if (
       t.isWhileStatement(loop) &&
       t.isBlockStatement(loop.body) &&
-      registerWritten(loop.body.body.at(-1)) === register &&
-      readsName(loop.test, register) &&
-      !continuesLoop(loopPath, labeled ? statement.label.name : null)
+      nameWritten(loop.body.body.at(-1), true) === name &&
+      readsName(loop.test, name) &&
+      !continuesLoop(loopPath, labeled ? statement.label.name : null) &&
+      !readsLexical(loop.body.body.at(-1).expression, loop.body.body)
     )
       replacement = t.forStatement(
         statements[index - 1].expression,
@@ -453,7 +457,7 @@ function foldForClauses(container, key) {
       t.isForStatement(loop) &&
       loop.init === null &&
       loop.update &&
-      writtenRegisters(loop.update).includes(register)
+      namesWritten(loop.update).includes(name)
     )
       replacement = { ...loop, init: statements[index - 1].expression }
     if (!replacement) continue
@@ -463,22 +467,40 @@ function foldForClauses(container, key) {
   }
 }
 
-// The register an `r = e;` statement writes, or null.
-function registerWritten(statement) {
-  const expression = statement?.expression
-  return t.isExpressionStatement(statement) &&
-    t.isAssignmentExpression(expression, { operator: '=' }) &&
-    t.isIdentifier(expression.left) &&
-    expression.left.name.startsWith('__recovered_r_')
-    ? expression.left.name
-    : null
+// The name an expression statement writes, or null: `x = e`, and as a step also `x op= e`,
+// `x++`, `x--`.
+function nameWritten(statement, step) {
+  if (!t.isExpressionStatement(statement)) return null
+  const expression = statement.expression
+  if (t.isAssignmentExpression(expression) && t.isIdentifier(expression.left))
+    return step || expression.operator === '=' ? expression.left.name : null
+  if (
+    step &&
+    t.isUpdateExpression(expression) &&
+    t.isIdentifier(expression.argument)
+  )
+    return expression.argument.name
+  return null
 }
 
-function writtenRegisters(expression) {
+function namesWritten(expression) {
   if (t.isSequenceExpression(expression))
-    return expression.expressions.flatMap(writtenRegisters)
-  const written = registerWritten(t.expressionStatement(expression))
+    return expression.expressions.flatMap(namesWritten)
+  const written = nameWritten(t.expressionStatement(expression), true)
   return written === null ? [] : [written]
+}
+
+// Whether `expression` reads a name one of `statements` declares lexically (`let`, `const`, a
+// class or a function declaration).
+function readsLexical(expression, statements) {
+  const names = statements.flatMap((statement) => {
+    if (t.isVariableDeclaration(statement) && statement.kind !== 'var')
+      return Object.keys(t.getBindingIdentifiers(statement))
+    if (t.isClassDeclaration(statement) || t.isFunctionDeclaration(statement))
+      return statement.id ? [statement.id.name] : []
+    return []
+  })
+  return names.some((name) => readsName(expression, name))
 }
 
 function readsName(node, name) {
