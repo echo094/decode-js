@@ -27,6 +27,7 @@ const RUN_BREAKING_KINDS = new Set([
   'for-in-next',
   'return',
   'throw',
+  'leave',
   'catch-setup',
   'finally-setup',
   'handler-pop',
