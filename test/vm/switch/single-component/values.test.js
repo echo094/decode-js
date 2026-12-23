@@ -327,10 +327,10 @@ test('an upvalue read folds into the callee of a call without receiver', () => {
   expect(output).toContain('return __recovered_r_0_0(4);')
 })
 
-test('an operand folds past an earlier slot that reads a captured variable', () => {
-  // `var a = A; (function () { return a; }); RESULT = a.indexOf(O.v);`: the source reads a before
-  // O.v, where the VM reads the receiver register only when the call runs; the native call is the
-  // source's order.
+test('an operand does not fold past an earlier slot that reads a captured variable', () => {
+  // `var a = A; (function () { return a; }); RESULT = a.indexOf(O.v);` as the VM runs it: the call
+  // reads its receiver register when it runs, after `O.v`, which may run code writing the captured
+  // register; the native `a["indexOf"](O["v"])` would read it first. The model's order is kept.
   const model = casesOf(
     [
       { kind: 'global-read', destination: 0, name: 'A' },
@@ -378,19 +378,22 @@ test('an operand folds past an earlier slot that reads a captured variable', () 
   model.instructionCount = 13
   const { output, result } = emitRun(model, { A: ['a', 'b'], O: { v: 'b' } })
   expect(result).toBe(1)
-  expect(output).toContain('__recovered_r_0_0["indexOf"](O["v"])')
+  expect(output).toContain('__recovered_r_0_6 = O["v"];')
+  expect(output).toContain(
+    'Reflect.apply(__recovered_r_0_3, __recovered_r_0_0, [__recovered_r_0_6])',
+  )
 })
 
-test('a literal into a register a closure captures stays in the register', () => {
-  // `var x = 5; (function () { x = 9; })(); RESULT = x;`: the call writes x through its cell,
-  // which no reaching definition records.
+test('a call that writes a captured register does not fold past an earlier read of it', () => {
+  // `var x = 1; var f = function () { x = 10; return 2; }; var y = f(); RESULT = [x, y];`: the
+  // array reads x after the call, as the model orders them; folded, `[x, f()]` would read it first.
   const model = casesOf(
     [
-      literalOf(5),
+      literalOf(1, 0),
       {
         kind: 'closure',
         destination: 1,
-        entry: 6,
+        entry: 7,
         captures: [{ kind: 'local', index: 0 }],
       },
       {
@@ -401,34 +404,132 @@ test('a literal into a register a closure captures stays in the register', () =>
         callee: 1,
         arguments: { kind: 'fixed', registers: [] },
       },
-      { kind: 'global-write', name: 'RESULT', source: 0 },
-      { kind: 'return', source: 0 },
-      { kind: 'return', source: 0 },
+      { kind: 'array', destination: 3, elements: [0, 2] },
+      { kind: 'global-write', name: 'RESULT', source: 3 },
+      { kind: 'return', source: 3 },
     ],
-    3,
+    4,
   )
   model.storage.functions.push({ id: 1, registerCount: 1, captureCount: 1 })
   model.functions.functions.push({
     id: 1,
-    startPc: 6,
+    startPc: 7,
     regCount: 1,
     paramCount: 0,
     captureCount: 1,
     hasRest: false,
   })
   model.instructionsByFunction.set(1, [
-    { pc: 6, nextPc: 7, operation: literalOf(9) },
+    { pc: 7, nextPc: 8, operation: literalOf(10, 0) },
     {
-      pc: 7,
-      nextPc: 8,
+      pc: 8,
+      nextPc: 9,
       operation: { kind: 'upvalue-write', index: 0, source: 0 },
     },
-    { pc: 8, nextPc: 9, operation: { kind: 'return', source: 0 } },
+    { pc: 9, nextPc: 10, operation: literalOf(2, 0) },
+    { pc: 10, nextPc: 11, operation: { kind: 'return', source: 0 } },
   ])
-  model.instructionCount = 9
-  const { output, result } = emitRun(model)
+  model.instructionCount = 11
+  const { result } = emitRun(model)
+  expect(result).toEqual([10, 2])
+})
+
+// `var x = 5; (function () { x = 9; })();`, x register 0, then the operations `after`: the call
+// writes x through its cell, which no reaching definition records.
+const afterCapturedWrite = (after, registerCount) => {
+  const entry = 3 + after.length
+  const model = casesOf(
+    [
+      literalOf(5),
+      {
+        kind: 'closure',
+        destination: 1,
+        entry,
+        captures: [{ kind: 'local', index: 0 }],
+      },
+      {
+        kind: 'call',
+        mode: 'apply',
+        destination: 2,
+        receiver: { kind: 'none' },
+        callee: 1,
+        arguments: { kind: 'fixed', registers: [] },
+      },
+      ...after,
+    ],
+    registerCount,
+  )
+  model.storage.functions.push({ id: 1, registerCount: 1, captureCount: 1 })
+  model.functions.functions.push({
+    id: 1,
+    startPc: entry,
+    regCount: 1,
+    paramCount: 0,
+    captureCount: 1,
+    hasRest: false,
+  })
+  const body = [
+    literalOf(9),
+    { kind: 'upvalue-write', index: 0, source: 0 },
+    { kind: 'return', source: 0 },
+  ]
+  model.instructionsByFunction.set(
+    1,
+    body.map((operation, index) => ({
+      pc: entry + index,
+      nextPc: entry + index + 1,
+      operation,
+    })),
+  )
+  model.instructionCount = entry + body.length
+  return model
+}
+
+test('a literal into a register a closure captures stays in the register', () => {
+  const { output, result } = emitRun(
+    afterCapturedWrite(
+      [
+        { kind: 'global-write', name: 'RESULT', source: 0 },
+        { kind: 'return', source: 0 },
+      ],
+      3,
+    ),
+  )
   expect(result).toBe(9)
   expect(output).toContain('globalThis["RESULT"] = __recovered_r_0_0;')
+})
+
+const copyOf = (index, destination) => ({
+  kind: 'assign',
+  destination,
+  value: { kind: 'register', index },
+})
+
+test.each([
+  ['a copy', [copyOf(0, 3)]],
+  ['a copy of a copy', [copyOf(0, 4), copyOf(4, 3)]],
+])('%s of a register a closure captures reads no literal', (_, copies) => {
+  const { result } = emitRun(
+    afterCapturedWrite(
+      [
+        ...copies,
+        {
+          kind: 'assign',
+          destination: 2,
+          value: {
+            kind: 'binary',
+            operator: '+',
+            left: 3,
+            right: 3,
+          },
+        },
+        { kind: 'global-write', name: 'RESULT', source: 2 },
+        { kind: 'return', source: 2 },
+      ],
+      5,
+    ),
+  )
+  expect(result).toBe(18)
 })
 
 test('a definition nothing reads is dropped when it cannot throw, and written without its register when it can', () => {
