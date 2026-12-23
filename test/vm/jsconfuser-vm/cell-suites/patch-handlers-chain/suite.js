@@ -24,6 +24,13 @@ export default {
         profile: 'randomizeOpcodes+selfModifying+handlerTable+classObfuscation',
         seeds: [251],
       },
+      {
+        sources: ['operators'],
+        profile: 'randomizeOpcodes+selfModifying+handlerTable+classObfuscation',
+        seeds: [1366713829],
+        protects:
+          "A junk block's random last word is PATCH, and the operands it reads from the next item name code: storage starts at it.",
+      },
     ],
   },
   proofs: [

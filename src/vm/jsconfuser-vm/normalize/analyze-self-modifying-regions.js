@@ -274,12 +274,30 @@ class PatchSweep {
     return this.realPatchAt(pc, header)
   }
 
+  // A decoy addresses only storage. A header that names proved code is no PATCH but an arena block's
+  // random last word, its operands the next item's words: storage has started by here.
   decoyAt(pc, [, destPc, sourceStart, sourceEnd]) {
+    if (Math.min(destPc, sourceStart) < this.provedCodeEnd(pc)) {
+      this.storageFailure = { code: 'patch-names-code', pc }
+      this.storageStart = Math.min(this.storageStart, pc)
+      return null
+    }
     this.decoys.push({ pc, destPc, sourceStart, sourceEnd })
-    // Decoys address only storage, including addresses behind the sweep.
+    // The addresses can lie behind the sweep.
     this.storageStart = Math.min(this.storageStart, destPc, sourceStart)
     this.instructions.push({ pc, name: 'DECOY', nextPc: pc + 5, width: 5 })
     return pc + 5
+  }
+
+  // A function never falls off its end, so code runs at least to the first terminator from the last
+  // real region on; until the sweep has read one, everything before `pc` is code.
+  provedCodeEnd(pc) {
+    const from = this.destinations.at(-1)?.start ?? 0
+    return (
+      this.instructions.find(
+        (instruction) => instruction.pc >= from && terminates(instruction),
+      )?.nextPc ?? pc
+    )
   }
 
   realPatchAt(pc, [, destPc, sourceStart, sourceEnd, key]) {
