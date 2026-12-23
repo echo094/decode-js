@@ -8,7 +8,7 @@ import PluginSojson from './plugin/sojson.js'
 import PluginSojsonV7 from './plugin/sojsonv7.js'
 import PluginObfuscator from './plugin/obfuscator.js'
 import PluginObfuscatorX from './plugin/obfuscatorx.js'
-import PluginAwsc from './plugin/awsc.js'
+import PluginFymodule from './plugin/fymodule.js'
 import PluginJsconfuserVm from './plugin/jsconfuser-vm.js'
 import PluginJsconfuserVmSequential from './plugin/jsconfuser-vm-sequential.js'
 import logger from './utility/logger.js'
@@ -46,7 +46,7 @@ const plugins = {
   sojsonv7: PluginSojsonV7,
   obfuscator: PluginObfuscator,
   obfuscatorx: PluginObfuscatorX,
-  awsc: PluginAwsc,
+  fymodule: PluginFymodule,
   'jsconfuser-vm': PluginJsconfuserVm,
   'jsconfuser-vm-sequential': PluginJsconfuserVmSequential,
 }
