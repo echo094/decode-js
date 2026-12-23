@@ -362,40 +362,53 @@ function solveDefinitions(stacks, context) {
     })
   }
 
+  // Each case's in-state is its own array, but a register's set is shared by every state it
+  // reaches unchanged: a set is never changed once made, a join that adds to one makes a new one.
+  // Its readers only read it.
+  const only = new Map()
+  const single = (id) => {
+    if (!only.has(id)) only.set(id, new Set([id]))
+    return only.get(id)
+  }
   const reaching = new Map([[frame.startPc, entry]])
   const queue = [frame.startPc]
   while (queue.length) {
     const pc = queue.shift()
-    const output = reaching.get(pc).map((set) => new Set(set))
+    const output = reaching.get(pc).slice()
     const own = caseDefinitions.get(pc)
     // A for-in advance writes its key only when one is available: on its fallthrough, not its exit.
     const ownOnFallthrough =
       own && casesByPc.get(pc).operation.kind === 'for-in-next'
-    if (own && !ownOnFallthrough) output[own.register] = new Set([own.id])
+    if (own && !ownOnFallthrough) output[own.register] = single(own.id)
     for (const item of edgesBySource.get(pc) ?? []) {
-      const state = output.map((set) => new Set(set))
+      const state = output.slice()
       if (ownOnFallthrough && item.kind === 'fallthrough')
-        state[own.register] = new Set([own.id])
+        state[own.register] = single(own.id)
       for (const write of item.writes)
-        state[write.register] = new Set([write.definition])
+        state[write.register] = single(write.definition)
       const prior = reaching.get(item.targetPc)
       if (!prior) {
         reaching.set(item.targetPc, state)
         queue.push(item.targetPc)
-        continue
-      }
-      let changed = false
-      prior.forEach((set, register) => {
-        for (const id of state[register])
-          if (!set.has(id)) {
-            set.add(id)
-            changed = true
-          }
-      })
-      if (changed) queue.push(item.targetPc)
+      } else if (joinState(prior, state)) queue.push(item.targetPc)
     }
   }
   return { definitions, reaching }
+}
+
+// Adds `state`'s definitions to `prior`'s, register by register, so no state sharing a grown set
+// sees it change: `incoming` itself when it lists the old set first, in order, else a new set.
+function joinState(prior, state) {
+  let changed = false
+  prior.forEach((set, register) => {
+    const incoming = state[register] === set ? [] : [...state[register]]
+    const added = incoming.filter((id) => !set.has(id))
+    if (!added.length) return
+    const extends_ = [...set].every((id, index) => incoming[index] === id)
+    prior[register] = extends_ ? state[register] : new Set([...set, ...added])
+    changed = true
+  })
+  return changed
 }
 
 // Adds every value of `from` with its origins into `into` (value -> origin set); true when an

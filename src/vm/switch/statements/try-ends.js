@@ -114,8 +114,9 @@ export class TryEnds {
     ].filter((id) => walk.has(id) && !enclosing.has(id))
     const { dom } = dominators(walk, handler, view.normalEdges)
     return (
-      reached.find((id) => reached.every((other) => dom.get(other).has(id))) ??
-      null
+      reached.find((id) =>
+        reached.every((other) => dom.dominates(id, other)),
+      ) ?? null
     )
   }
 

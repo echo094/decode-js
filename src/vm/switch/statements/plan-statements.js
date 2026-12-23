@@ -28,7 +28,7 @@ function findNaturalLoops(view, statementRegions) {
       if (
         !reachable.has(source) ||
         !reachable.has(target) ||
-        !dom.get(source)?.has(target) ||
+        !dom.dominates(target, source) ||
         source === target
       )
         continue
