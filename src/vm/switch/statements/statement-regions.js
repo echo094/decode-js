@@ -19,8 +19,7 @@ function collectEntries(view) {
       entries.push({ kind: 'try', head: id })
   }
   return entries.sort(
-    (left, right) =>
-      view.dom.get(left.head).size - view.dom.get(right.head).size,
+    (left, right) => view.dom.depth(left.head) - view.dom.depth(right.head),
   )
 }
 

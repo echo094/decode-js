@@ -140,11 +140,11 @@ function holdingStops(id, enclosing, labeled, dom) {
   const holding = { ends: new Set(), inner: new Set() }
   const blockStops = []
   for (const row of labeled) {
-    if (!dom.get(id)?.has(row.headBlockId)) continue
+    if (!dom.dominates(row.headBlockId, id)) continue
     const inner = row.headBlockId === id ? [] : row.innerStopBlockIds
     blockStops.push(
       ...[...row.endBlockIds, ...inner].filter(
-        (stop) => !dom.get(id).has(stop),
+        (stop) => !dom.dominates(stop, id),
       ),
     )
     for (const end of row.endBlockIds) holding.ends.add(end)
@@ -252,7 +252,7 @@ function firstShared(testBlockId, { branch, fallthrough }, common, walk) {
   )
   const firstOf = (shared) =>
     shared.find((candidate) =>
-      shared.every((id) => dom.get(id)?.has(candidate)),
+      shared.every((id) => dom.dominates(candidate, id)),
     ) ?? null
   // A jump step runs nothing: on one route into the merge it hides no statement.
   return {

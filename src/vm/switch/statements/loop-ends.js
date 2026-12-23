@@ -92,9 +92,7 @@ export class LoopEnds {
   // merge comes from them, and none of its blocks runs a statement.
   expressionConditional(merge, head) {
     const { dom } = this.view
-    const test = [...dom.get(merge)]
-      .filter((id) => id !== merge)
-      .sort((left, right) => dom.get(right).size - dom.get(left).size)[0]
+    const test = dom.immediate(merge)
     if (!test || test === head || this.view.normalNext(test).length !== 2)
       return null
     const members = this.armMembers(test, merge, head)

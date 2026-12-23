@@ -37,6 +37,10 @@ export function reachableBlockIds(entry, adjacency) {
   return visited
 }
 
+// Dominance over `blockIds`, entered at `entry` and walked over `adjacency` restricted to them, as
+// the immediate-dominator tree (Cooper, Harvey and Kennedy's iteration in reverse postorder). Every
+// caller passes blocks its entry reaches inside them; a block it does not reach is in no tree and
+// dominates nothing. `predecessors` lists each block's sources over the whole adjacency.
 export function dominators(blockIds, entry, adjacency) {
   const all = new Set(blockIds)
   const predecessors = new Map([...all].map((id) => [id, []]))
@@ -44,38 +48,114 @@ export function dominators(blockIds, entry, adjacency) {
     for (const { target } of successors)
       if (predecessors.has(target)) predecessors.get(target).push(source)
   }
-  const dom = new Map(
-    [...all].map((id) => [id, id === entry ? new Set([entry]) : new Set(all)]),
-  )
+  const dom = new DominatorTree(all, entry, adjacency, predecessors)
+  return { dom, predecessors }
+}
+
+class DominatorTree {
+  constructor(all, entry, adjacency, predecessors) {
+    const order = reversePostorder(all, entry, adjacency)
+    const idom = immediateDominators(order, entry, predecessors)
+    this.idom = idom
+    this.entry = entry
+    // Pre and post numbers of the tree answer dominance in constant time; depth counts dominators.
+    const children = new Map(order.map((id) => [id, []]))
+    for (const id of order)
+      if (id !== entry) children.get(idom.get(id)).push(id)
+    this.pre = new Map()
+    this.post = new Map()
+    this.depths = new Map()
+    if (!order.length) return
+    let clock = 0
+    const work = [[entry, 1, false]]
+    while (work.length) {
+      const [id, depth, closing] = work.pop()
+      if (closing) {
+        this.post.set(id, clock++)
+        continue
+      }
+      this.pre.set(id, clock++)
+      this.depths.set(id, depth)
+      work.push([id, depth, true])
+      for (const child of children.get(id)) work.push([child, depth + 1, false])
+    }
+  }
+
+  // Whether `ancestor` dominates `id` (each block dominates itself); false outside the tree.
+  dominates(ancestor, id) {
+    const pre = this.pre.get(id)
+    const ancestorPre = this.pre.get(ancestor)
+    if (pre === undefined || ancestorPre === undefined) return false
+    return ancestorPre <= pre && this.post.get(id) <= this.post.get(ancestor)
+  }
+
+  // How many blocks dominate `id`, itself included.
+  depth(id) {
+    return this.depths.get(id) ?? 0
+  }
+
+  // The nearest block that dominates `id` other than itself; null for the entry.
+  immediate(id) {
+    return id === this.entry ? null : (this.idom.get(id) ?? null)
+  }
+}
+
+// Each block's immediate dominator, the entry its own: every block takes the nearest common
+// dominator of its predecessors already placed, in reverse postorder, until nothing changes.
+function immediateDominators(order, entry, predecessors) {
+  const rank = new Map(order.map((id, index) => [id, index]))
+  const idom = new Map(order.length ? [[entry, entry]] : [])
+  const intersect = (left, right) => {
+    while (left !== right) {
+      while (rank.get(left) > rank.get(right)) left = idom.get(left)
+      while (rank.get(right) > rank.get(left)) right = idom.get(right)
+    }
+    return left
+  }
+  const nearest = (id) =>
+    predecessors
+      .get(id)
+      .filter((pred) => idom.has(pred))
+      .reduce(
+        (next, pred) => (next === null ? pred : intersect(pred, next)),
+        null,
+      )
   let changed = true
   while (changed) {
     changed = false
-    for (const id of all) {
+    for (const id of order) {
       if (id === entry) continue
-      const preds = predecessors.get(id).filter((pred) => all.has(pred))
-      const intersection = preds.length
-        ? new Set(
-            preds.reduce(
-              (left, pred) =>
-                [...left].filter((candidate) => dom.get(pred).has(candidate)),
-              [...all],
-            ),
-          )
-        : new Set()
-      intersection.add(id)
-      if (!sameSet(dom.get(id), intersection)) {
-        dom.set(id, intersection)
+      const next = nearest(id)
+      if (idom.get(id) !== next) {
+        idom.set(id, next)
         changed = true
       }
     }
   }
-  return { dom, predecessors }
+  return idom
 }
 
-function sameSet(left, right) {
-  return (
-    left.size === right.size && [...left].every((value) => right.has(value))
-  )
+// The blocks `entry` reaches inside `all`, in reverse postorder.
+function reversePostorder(all, entry, adjacency) {
+  if (!all.has(entry)) return []
+  const order = []
+  const seen = new Set([entry])
+  const work = [[entry, 0]]
+  while (work.length) {
+    const top = work[work.length - 1]
+    const successors = adjacency.get(top[0]) ?? []
+    if (top[1] < successors.length) {
+      const { target } = successors[top[1]++]
+      if (all.has(target) && !seen.has(target)) {
+        seen.add(target)
+        work.push([target, 0])
+      }
+    } else {
+      order.push(top[0])
+      work.pop()
+    }
+  }
+  return order.reverse()
 }
 
 // The statements a function nests: a loop entered at its header, a try at its setup. Statements
@@ -221,7 +301,7 @@ export class FunctionGraph {
   }
 
   dominates(ancestor, id) {
-    return this.dom.get(id)?.has(ancestor) ?? false
+    return this.dom.dominates(ancestor, id)
   }
 
   lastLeaf(id) {
