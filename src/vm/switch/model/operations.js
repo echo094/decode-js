@@ -99,8 +99,10 @@ function parameterRegisters(frame, functionRecord, read) {
 // register each capture index names (resolved at the closure site that created this invocation);
 // `closures`, each closure site's function expression by PC, written before the function itself.
 //
-// The opening of a function, `{ params, prologue }`: its parameters, the parameter registers up to
-// the last one read (the rest register as `...`; the root has none); then the prologue: the other
+// The opening of a function, `{ params, prologue, variables }`: its parameters, the parameter registers up to
+// the last one read (the rest register as `...`; the root has none), or a host function's
+// (`hostParams`, a model carrying host code) its host names, which no register receives, and no
+// argument array; then the prologue: the other
 // `registers` declared, and the argument array, when its register (`paramCount`) is read, from the
 // call's own arguments. With `reachingDefinitions` (a structured function's
 // solver result) the array is bound only where its entry value reaches a read or a closure
@@ -117,12 +119,22 @@ export function functionHead(
     ...registerReadCounts(instructions).keys(),
     ...localCaptureRegisterSet(instructions),
   ])
-  const parameters = parameterRegisters(frame, functionRecord, read)
+  const { hostParams } = functionRecord
+  const parameters = hostParams
+    ? []
+    : parameterRegisters(frame, functionRecord, read)
   const rest = functionRecord.hasRest ? functionRecord.paramCount - 1 : null
   const register = (index) => t.identifier(registerName(functionId, index))
-  const params = parameters.map((index) =>
-    index === rest ? t.restElement(register(index)) : register(index),
-  )
+  // A host function's last parameter is its rest where `hasRest` says so.
+  const params = hostParams
+    ? hostParams.map((name, index) =>
+        functionRecord.hasRest && index === hostParams.length - 1
+          ? t.restElement(t.identifier(name))
+          : t.identifier(name),
+      )
+    : parameters.map((index) =>
+        index === rest ? t.restElement(register(index)) : register(index),
+      )
   const prologue = []
   const declared = [...registers]
     .filter((index) => !parameters.includes(index))
@@ -147,6 +159,7 @@ export function functionHead(
     )
   if (
     !frame.root &&
+    !hostParams &&
     argumentsRegister < functionRecord.regCount &&
     registers.has(argumentsRegister) &&
     read.has(argumentsRegister) &&
@@ -161,12 +174,20 @@ export function functionHead(
         ),
       ),
     )
-  return { params, prologue }
+  // The registers the head binds, each a variable of the function: its parameters and the rest.
+  const variables = [...parameters, ...declared].map((index) => ({
+    register: index,
+    name: registerName(functionId, index),
+  }))
+  return { params, prologue, variables }
 }
 
 // A function's node: the root a declaration, any other the expression its closure site writes.
 export function functionNode(frame, head, body) {
   const block = t.blockStatement([...head.prologue, ...body])
+  // A region is statements of its host: its labeled block, which its exits break.
+  if (frame.region)
+    return t.labeledStatement(t.identifier(frame.region.label), block)
   return frame.root
     ? t.functionDeclaration(
         t.identifier(functionName(frame.functionId)),
@@ -228,6 +249,7 @@ const OPERATION_READS = Object.freeze({
       : [],
   'global-write': sourceRead,
   'upvalue-write': sourceRead,
+  'host-write': sourceRead,
   'indirect-jump': sourceRead,
   return: sourceRead,
   throw: sourceRead,
@@ -387,6 +409,7 @@ const FOLD_TARGETS = new Set([
   'assign',
   'global-write',
   'upvalue-write',
+  'host-write',
   'return',
   'throw',
   'for-in-setup',
@@ -432,6 +455,12 @@ export function sameStack(left = [], right = []) {
     left.length === right.length &&
     left.every((record, index) => record.setupPc === right[index].setupPc)
   )
+}
+
+// Whether an operation writes state other code reads: a capture, or a host variable (a model
+// carrying host code). A value that reads state or may throw is not moved past it.
+export function writesState(operation) {
+  return operation.kind === 'upvalue-write' || operation.kind === 'host-write'
 }
 
 // A spread reads its source's getters.

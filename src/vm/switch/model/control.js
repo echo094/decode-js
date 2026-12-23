@@ -22,8 +22,10 @@ export function mayThrow(operation) {
     case 'object':
     case 'accessor':
     case 'for-in-setup':
+    case 'js-block':
       return true
     case 'assign':
+      if (operation.value.kind === 'expression') return true
       if (operation.value.kind === 'binary')
         return !['===', '!=='].includes(operation.value.operator)
       if (operation.value.kind === 'unary')
@@ -228,6 +230,11 @@ function returnSuccessors({ item: { pc } }) {
   return [{ edge: edge('return', pc, null, { route: 'propagate' }), after: [] }]
 }
 
+// A region's exit leaves it as a return leaves a function: nothing after it in the region runs.
+function leaveSuccessors({ item: { pc } }) {
+  return [{ edge: edge('return', pc, null, { route: 'propagate' }), after: [] }]
+}
+
 // Any other operation falls through, and may throw to the active handler.
 function ordinarySuccessors(step) {
   const { item, stack } = step
@@ -250,6 +257,7 @@ const SUCCESSORS = Object.freeze({
   call: callSuccessors,
   throw: throwSuccessors,
   return: returnSuccessors,
+  leave: leaveSuccessors,
 })
 
 // A case's outgoing edges, each with the handler stack after it (`{ edge, after }`).

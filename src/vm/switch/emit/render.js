@@ -165,6 +165,8 @@ const ASSIGNED_VALUES = Object.freeze({
     t.unaryExpression(value.operator, source(value.source)),
   typeof: (value, source) => t.unaryExpression('typeof', source(value.source)),
   undefined: () => literalNode(undefined),
+  // A frontend's JavaScript expression over the host's own names, written as given.
+  expression: (value) => t.cloneNode(value.node, true),
 })
 
 function assignedValue(value, source) {
@@ -391,6 +393,10 @@ const EFFECTS = Object.freeze({
   'upvalue-write': ({ frame, operation, source }) => [
     assign(name(captureName(frame, operation.index)), source(operation.source)),
   ],
+  // A host variable's assignment, the name the frontend's (a model carrying host code).
+  'host-write': ({ operation, source }) => [
+    assign(name(operation.name), source(operation.source)),
+  ],
   'property-write': ({ operation, source }) => [
     assign(
       member(source(operation.object), source(operation.key)),
@@ -404,6 +410,9 @@ const EFFECTS = Object.freeze({
     ),
   ],
   accessor: accessorStatement,
+  // A frontend's JavaScript statements over the host's own names, written as given.
+  'js-block': ({ operation }) =>
+    operation.statements.map((statement) => t.cloneNode(statement, true)),
   'for-in-setup': ({ operation, source, destination }) => [
     assign(
       destination(),

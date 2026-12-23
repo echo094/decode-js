@@ -1,6 +1,6 @@
 import { declines } from '../../decline.js'
 
-export const VM_SWITCH_SCHEMA = 'decode-js-vm-switch.v1'
+export const VM_SWITCH_SCHEMA = 'decode-js-vm-switch.v2'
 
 // A node (one case) whose operation is an unconditional jump is a step of straight-line flow: it
 // runs nothing, so a reader that follows control or compares where flow arrives looks through it

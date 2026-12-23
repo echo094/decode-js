@@ -11,6 +11,8 @@ const STATEMENT_KINDS = new Set([
   'return',
   'throw',
   'for-in-next',
+  'leave',
+  'js-block',
 ])
 
 // What a jump from inside `head` reaches as a transfer: the statements holding it.

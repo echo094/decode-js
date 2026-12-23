@@ -242,9 +242,15 @@ export class TryRegions {
       this.state.functionId,
       setup.operation.exceptionRegister,
     )
+    // The parameter names the function and the driver run, as `vmFunction` names a function
+    // node: a frontend selects the caught errors one run wrote by this mark, never by the name.
+    const parameter = error()
+    parameter.extra = {
+      vmCatch: { functionId: this.state.functionId, run: this.state.frame.run },
+    }
     return {
       handler: t.catchClause(
-        error(),
+        parameter,
         t.blockStatement([
           t.expressionStatement(
             t.assignmentExpression('=', t.identifier(register), error()),

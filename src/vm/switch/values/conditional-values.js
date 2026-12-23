@@ -16,6 +16,7 @@ const EXPRESSION_WRITES = new Set([
   'property-write',
   'global-write',
   'upvalue-write',
+  'host-write',
 ])
 
 // Conditional values: a planned conditional (`conditionals`: test PC -> its arm and merge PCs)

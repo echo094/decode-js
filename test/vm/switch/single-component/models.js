@@ -27,7 +27,7 @@ export function sourceSwitchModel() {
     { pc: 2, nextPc: 3, operation: { kind: 'return', source: 0 } },
   ]
   return {
-    schemaVersion: 'decode-js-vm-switch.v1',
+    schemaVersion: 'decode-js-vm-switch.v2',
     storage: {
       kind: 'register-machine',
       functions: [{ id: 0, registerCount: 1, captureCount: 0 }],

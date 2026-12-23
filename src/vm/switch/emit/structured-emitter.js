@@ -171,6 +171,8 @@ class StructuredFunctionEmitter {
       return this.renderJump(block, context)
     if (['return', 'throw'].includes(instruction.operation.kind))
       return this.renderReturnOrThrow(block, instruction, context)
+    if (instruction.operation.kind === 'leave')
+      return this.renderLeave(block, instruction)
     if (instruction.operation.kind === 'branch')
       decline(
         'unemittable-structured-control',
@@ -263,6 +265,28 @@ class StructuredFunctionEmitter {
         ? t.returnStatement(source)
         : t.throwStatement(source)
     return { statements: [statement], nextBlockId: null, terminated: true }
+  }
+
+  // A region's exit: a `break` out of the region's labeled block, which the region's assembly drops
+  // where it is the block's last statement.
+  renderLeave(block, instruction) {
+    const { frame } = this.state
+    const outgoing = this.state.outgoing(block)
+    if (
+      !frame.region ||
+      outgoing.length !== 1 ||
+      outgoing[0].kind !== 'return' ||
+      outgoing[0].targetPc !== null
+    )
+      decline(
+        'unemittable-structured-control',
+        `leave at ${instruction.pc} is not a region's exit`,
+      )
+    return {
+      statements: [t.breakStatement(t.identifier(frame.region.label))],
+      nextBlockId: null,
+      terminated: true,
+    }
   }
 
   renderOrdinary(block, instruction, context) {
@@ -358,6 +382,7 @@ export function emitStructuredFunction(
   )
   return {
     node: functionNode(frame, head, emitter.emit(functionRecord.startPc)),
+    variables: head.variables,
     copyProofs: effective.copyProofs,
     deadProofs: effective.deadProofs,
     unreachableCount: instructions.length - reachable(instructions).length,

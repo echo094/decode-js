@@ -7,6 +7,7 @@ import {
   reachingDefinitionUses,
   sameStack,
   valueSlots,
+  writesState,
 } from '../model/operations.js'
 import { unitSlots } from './object-literals.js'
 import { CONTINUING_EDGES } from '../model/control.js'
@@ -234,8 +235,7 @@ class SingleUseFolder {
       tree.readsState = tree.readsState || child.readsState
       const written = pc === value.testPc ? null : this.destination(pc)
       if (written !== null) tree.writes.add(written)
-      if (this.byPc.get(pc).operation.kind === 'upvalue-write')
-        tree.writesState = true
+      if (writesState(this.byPc.get(pc).operation)) tree.writesState = true
     }
     return tree
   }
@@ -247,7 +247,9 @@ class SingleUseFolder {
       pcs: [],
       reads: new Set(),
       throws: operationMayThrow(instruction.operation),
-      readsState: instruction.operation.kind === 'upvalue-read',
+      readsState:
+        instruction.operation.kind === 'upvalue-read' ||
+        instruction.operation.value?.kind === 'expression',
     }
     for (const { register } of this.slotsAt(pc) ?? []) {
       if (!folds.has(register)) continue
@@ -274,11 +276,11 @@ class SingleUseFolder {
     const writes = isValue
       ? [...other.writes]
       : [this.destination(between)].filter((register) => register !== null)
-    const writesState = isValue
+    const changesState = isValue
       ? other.writesState
-      : this.byPc.get(between).operation.kind === 'upvalue-write'
+      : writesState(this.byPc.get(between).operation)
     if (writes.some((register) => moving.reads.has(register))) return false
-    if ((moving.throws || moving.readsState) && (other.throws || writesState))
+    if ((moving.throws || moving.readsState) && (other.throws || changesState))
       return false
     if (!moving.throws) return true
     if (other.readsState) return false

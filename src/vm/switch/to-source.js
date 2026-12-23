@@ -29,11 +29,14 @@ const throwError = (message) =>
 // The dispatch rendering's handler: the innermost record taken off the stack; a catch record
 // writes the exception to its register and resumes at its handler, a finally record writes the
 // throw pad as its continuation and the exception as its payload and resumes at its finalizer.
-function dispatchHandler(functionId, registerCount) {
+function dispatchHandler(functionId, registerCount, run) {
   const write = (property, value) =>
     emitHandlerRegisterAssignment(functionId, registerCount, property, value)
+  // The parameter carries `vmCatch`, as the structured rendering's does.
+  const parameter = name('__recovered_error')
+  parameter.extra = { vmCatch: { functionId, run } }
   return t.catchClause(
-    name('__recovered_error'),
+    parameter,
     t.blockStatement([
       t.variableDeclaration('const', [
         t.variableDeclarator(
@@ -112,14 +115,14 @@ function emitStateMachineFunction(frame, instructions, functionRecord) {
           hasHandlerSetup
             ? t.tryStatement(
                 t.blockStatement([dispatch]),
-                dispatchHandler(functionId, functionRecord.regCount),
+                dispatchHandler(functionId, functionRecord.regCount, frame.run),
               )
             : dispatch,
         ]),
       ),
     ),
   ]
-  return functionNode(frame, head, body)
+  return { node: functionNode(frame, head, body), variables: head.variables }
 }
 
 // The functions a structured program runs: the root, then every function a reachable closure
@@ -183,9 +186,11 @@ function closureSites(cases, solved) {
  * unreachable (`provenUnreachable`, from unreachable functions and unreachable cases).
  */
 class ProgramEmitter {
-  constructor(model, dispatch) {
+  constructor(model, dispatch, region = null) {
     this.model = model
     this.dispatch = dispatch
+    // A region model's root is statements of a host, a labeled block its exits break.
+    this.region = region
     // Every function is emitted structured, unless the caller asks for the review rendering,
     // which emits every case of every function as dispatch, reachable or not.
     this.solvedById = dispatch ? null : reachableFunctions(model)
@@ -195,11 +200,16 @@ class ProgramEmitter {
     )
     this.functionSimplifications = []
     this.statements = []
+    // This run's token: each catch parameter it writes names it (`vmCatch.run`), and copies of
+    // the parameter keep it, so a caller tells its own caught errors from those of host code.
+    this.run = {}
     // The enumeration helper is written when an emitted setup enumerates through it: every setup
     // in the review rendering, a structured setup no `for (key in object)` holds.
     this.enumerationHelper = false
     this.provenUnreachable = 0
     this.unreachableFunctions = 0
+    // Each variable a rendering declares: name -> { functionId, register }.
+    this.variables = new Map()
     for (const functionRecord of model.functions.functions)
       if (!dispatch && !this.solvedById.has(functionRecord.id)) {
         this.provenUnreachable += model.instructionsByFunction.get(
@@ -219,6 +229,10 @@ class ProgramEmitter {
       functionId: functionRecord.id,
       root: functionRecord === this.root,
       captures,
+      run: this.run,
+      ...(this.region && functionRecord === this.root
+        ? { region: this.region }
+        : {}),
     }
     const solved = this.dispatch ? null : this.solvedById.get(functionRecord.id)
     const regions = solved
@@ -235,7 +249,7 @@ class ProgramEmitter {
     const emitted = solved
       ? emitStructuredFunction(frame, cases, functionRecord, regions, solved)
       : {
-          node: emitStateMachineFunction(frame, cases, functionRecord),
+          ...emitStateMachineFunction(frame, cases, functionRecord),
           unreachableCount: 0,
           copyProofs: [],
           deadProofs: [],
@@ -245,11 +259,18 @@ class ProgramEmitter {
         }
     this.provenUnreachable += emitted.unreachableCount
     if (emitted.enumerationHelper) this.enumerationHelper = true
+    for (const { name: variable, register } of emitted.variables)
+      this.variables.set(variable, { functionId: functionRecord.id, register })
     this.functionSimplifications.push({
       functionId: functionRecord.id,
       copies: emitted.copyProofs,
       deadDefinitions: emitted.deadProofs,
     })
+    // Each node written for the function, and each copy a closure site places, names it.
+    emitted.node.extra = {
+      ...emitted.node.extra,
+      vmFunction: { functionId: functionRecord.id },
+    }
     return emitted.node
   }
 
@@ -306,6 +327,10 @@ export function emitVmSwitchProgram(model, { dispatch = false } = {}) {
   const { provenUnreachable, unreachableFunctions } = program
   return {
     output,
+    tree,
+    root: rootFunction,
+    variables: program.variables,
+    run: program.run,
     statements,
     simplification: {
       schemaVersion: 'vm-switch-simplification.v1',
@@ -318,6 +343,69 @@ export function emitVmSwitchProgram(model, { dispatch = false } = {}) {
       },
     },
   }
+}
+
+/**
+ * A region model written as statements of its host: the root frame, structured, inside a block
+ * labeled `label` whose `break label` is the region's exit. The registers are declared with `let`
+ * at the block's head, so they stay inside it. A last `break label` is dropped, then the label if
+ * nothing breaks it, then the block itself when it declares nothing lexical. Returns the host's
+ * statements with the planner's rows and the simplification proofs, or throws a `vm-switch`
+ * refusal.
+ */
+export function emitVmSwitchRegion(model, { label }) {
+  if (model.functions.functions.length !== 1)
+    decline('invalid-region', 'A region model has exactly one function')
+  const program = new ProgramEmitter(model, false, { label })
+  const labeled = program.render(program.root, [])
+  if (program.enumerationHelper)
+    decline('invalid-region', 'A region enumerates through no helper')
+  const tree = t.file(t.program([labeled]))
+  writeForClauses(tree)
+  const statements = unwrapRegion(labeled)
+  // The fresh parse checks the region in a function of its own: its `return`s are its host's.
+  parseEmittedJavaScript(
+    generate(
+      t.file(
+        t.program([
+          t.functionDeclaration(
+            t.identifier('__recovered_host'),
+            [],
+            t.blockStatement(statements.map((node) => t.cloneNode(node, true))),
+          ),
+        ]),
+      ),
+    ).code,
+  )
+  return {
+    statements,
+    regions: program.statements[0]?.regions ?? [],
+    simplification: {
+      copies: program.functionSimplifications[0]?.copies ?? [],
+      deadDefinitions:
+        program.functionSimplifications[0]?.deadDefinitions ?? [],
+    },
+  }
+}
+
+// The host statements of a region's labeled block.
+function unwrapRegion(labeled) {
+  const name = labeled.label.name
+  const body = labeled.body.body
+  if (t.isBreakStatement(body.at(-1)) && body.at(-1).label?.name === name)
+    body.pop()
+  let broken = false
+  t.traverseFast(labeled.body, (node) => {
+    if (t.isBreakStatement(node) && node.label?.name === name) broken = true
+  })
+  if (broken) return [labeled]
+  const lexical = body.some(
+    (node) =>
+      (t.isVariableDeclaration(node) && node.kind !== 'var') ||
+      t.isClassDeclaration(node) ||
+      t.isFunctionDeclaration(node),
+  )
+  return lexical ? [labeled.body] : body
 }
 
 // The compiler writes `for (init; test; update) body` as `init; while (test) { body; update }`
