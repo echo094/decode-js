@@ -354,6 +354,7 @@ export function emitStructuredFunction(
   const reachablePcs = new Set(solved.reachablePcs)
   const reachable = (list) => list.filter(({ pc }) => reachablePcs.has(pc))
   const emittedInstructions = reachable(effective.instructions)
+  frame.variables.coalesce(effective.copyProofs)
   const emitter = new StructuredFunctionEmitter(
     new EmitState(frame, instructions, regions, effective, solved),
   )
@@ -373,6 +374,8 @@ export function emitStructuredFunction(
       })),
   ])
   for (const { keyRegister } of heads) registers.add(keyRegister)
+  // The head declares the variables the body names: the body is rendered first.
+  const body = emitter.emit(functionRecord.startPc)
   const head = functionHead(
     frame,
     functionRecord,
@@ -381,7 +384,7 @@ export function emitStructuredFunction(
     solved.reachingDefinitions,
   )
   return {
-    node: functionNode(frame, head, emitter.emit(functionRecord.startPc)),
+    node: functionNode(frame, head, body),
     variables: head.variables,
     copyProofs: effective.copyProofs,
     deadProofs: effective.deadProofs,

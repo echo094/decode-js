@@ -1,6 +1,5 @@
 import * as t from '@babel/types'
 import { decline, requireValue } from '../model/model.js'
-import { registerName } from '../model/operations.js'
 import { valueExpression } from './render.js'
 import { runExpression, walkRun } from './run-walk.js'
 
@@ -192,7 +191,11 @@ export class ConditionalRegions {
     const test = state.nodeForPc(testPc)
     const region = state.conditionalByTest.get(test.id)
     const ids = [...value.pcs].map((pc) => state.nodeForPc(pc).id)
-    const register = registerName(state.functionId, value.register)
+    // Every arm's write of the value reaches its one use: one web, named at the use.
+    const register = state.frame.variables.read(
+      value.usePc,
+      value.register,
+    ).name
     const writesValue = (part) =>
       part?.type === 'AssignmentExpression' &&
       part.operator === '=' &&

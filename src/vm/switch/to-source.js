@@ -10,6 +10,7 @@ import {
 import { functionHead, functionName, functionNode } from './model/operations.js'
 import { decline } from './model/model.js'
 import { emitStructuredFunction } from './emit/structured-emitter.js'
+import { RegisterVariables, WebVariables } from './emit/variables.js'
 import { planStatements } from './statements/plan-statements.js'
 import { solveControl } from './model/control.js'
 
@@ -208,7 +209,7 @@ class ProgramEmitter {
     this.enumerationHelper = false
     this.provenUnreachable = 0
     this.unreachableFunctions = 0
-    // Each variable a rendering declares: name -> { functionId, register }.
+    // Each variable a rendering declares: name -> { functionId, register, web }.
     this.variables = new Map()
     for (const functionRecord of model.functions.functions)
       if (!dispatch && !this.solvedById.has(functionRecord.id)) {
@@ -235,6 +236,21 @@ class ProgramEmitter {
         : {}),
     }
     const solved = this.dispatch ? null : this.solvedById.get(functionRecord.id)
+    // A structured function's variables are its registers' webs; the dispatch rendering's, its
+    // registers.
+    frame.variables = solved
+      ? new WebVariables(functionRecord.id, {
+          instructions: cases,
+          reaching: solved.reachingDefinitions,
+          paramCount:
+            frame.root || functionRecord.hostParams
+              ? 0
+              : functionRecord.paramCount,
+        })
+      : new RegisterVariables(
+          functionRecord.id,
+          Array.from({ length: functionRecord.regCount }, (_, r) => r),
+        )
     const regions = solved
       ? planStatements(functionRecord, cases, solved)
       : null
@@ -259,8 +275,12 @@ class ProgramEmitter {
         }
     this.provenUnreachable += emitted.unreachableCount
     if (emitted.enumerationHelper) this.enumerationHelper = true
-    for (const { name: variable, register } of emitted.variables)
-      this.variables.set(variable, { functionId: functionRecord.id, register })
+    for (const { name: variable, register, web } of emitted.variables)
+      this.variables.set(variable, {
+        functionId: functionRecord.id,
+        register,
+        web,
+      })
     this.functionSimplifications.push({
       functionId: functionRecord.id,
       copies: emitted.copyProofs,

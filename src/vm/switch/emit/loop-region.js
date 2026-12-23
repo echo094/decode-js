@@ -1,6 +1,6 @@
 import * as t from '@babel/types'
 import { decline } from '../model/model.js'
-import { operationReads, registerName } from '../model/operations.js'
+import { operationReads } from '../model/operations.js'
 import { runExpression, walkRun } from './run-walk.js'
 
 // A for-in iterator's field, `iterator.keys` or `iterator.index`.
@@ -61,15 +61,16 @@ export class LoopRegions {
         'unemittable-structured-control',
         `FOR_IN_NEXT at ${instruction.pc} exits outside the proved loop`,
       )
-    const iterator = registerName(
-      this.state.functionId,
+    const { variables } = this.state.frame
+    const iterator = variables.read(
+      instruction.pc,
       instruction.operation.iterator,
-    )
+    ).name
     // The key register copy simplification may have retargeted.
-    const destination = registerName(
-      this.state.functionId,
+    const destination = variables.write(
+      instruction.pc,
       this.state.effective.effectiveAt(instruction.pc).operation.destination,
-    )
+    ).name
     const statements = [
       t.ifStatement(
         keysLeft(iterator, '>='),
@@ -377,14 +378,15 @@ export class LoopRegions {
     // iterator is the setup's `{ keys, index }`, an array and an integer only steps advance, so
     // the negated `index >= keys.length` is `index < keys.length`.
     if (!exitOnBranch || region.exitTestAtBottom) return null
-    const iterator = registerName(
-      this.state.functionId,
+    const { variables } = this.state.frame
+    const iterator = variables.read(
+      instruction.pc,
       instruction.operation.iterator,
-    )
-    const destination = registerName(
-      this.state.functionId,
+    ).name
+    const destination = variables.write(
+      instruction.pc,
       instruction.operation.destination,
-    )
+    ).name
     return {
       condition: keysLeft(iterator, '<'),
       bodyStatements: [nextKey(destination, iterator)],
@@ -434,7 +436,7 @@ export class LoopRegions {
       setupPc: setup.pc,
       stepPc: step.pc,
       keyRegister,
-      key: registerName(this.state.functionId, keyRegister),
+      key: this.state.frame.variables.write(step.pc, keyRegister).name,
       object: this.state.operand(setup.pc, setup.operation.source),
     }
   }
