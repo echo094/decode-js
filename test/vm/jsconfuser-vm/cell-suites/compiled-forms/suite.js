@@ -11,6 +11,8 @@ export default {
           'f-loop-abrupt',
           'composition-loop-dependent-calls',
           'loop-sharing-cff-prefix',
+          'nested-loop-ends-outer-body',
+          'else-throw-in-conditional',
         ],
         profile: 'randomizeOpcodes',
         seeds: [251],
@@ -198,6 +200,20 @@ export default {
     ],
   },
   proofs: [
+    {
+      claim:
+        "An inner loop ending the outer body continues the outer loop: the walk reaching the active loop's own header is its back edge.",
+      file: 'src/vm/switch/emit/structured-emitter.js',
+      find: 'if (visited.size && active?.headerBlockId === current) {',
+      replace: 'if (false) {',
+    },
+    {
+      claim:
+        'Arms that never meet end where the completing arm starts when the branch arm transfers.',
+      file: 'src/vm/switch/statements/conditionals.js',
+      find: 'runsOn(fallthrough, test.fallthroughId) &&',
+      replace: 'false &&',
+    },
     {
       claim:
         'A producer and its private move read as one statement, as in the source.',

@@ -137,28 +137,46 @@ test("a return in a region is the host's return", () => {
   expect(run(false)).toBe('fell through')
 })
 
-test('an exit before the region ends keeps its labeled block', () => {
-  // 0: c = stop; 1: if (c) goto 4 (leave); 2: block; 3: leave at the end; 4: leave
+test('an exit ending an arm of the last if of a region is not written', () => {
+  // `if (!stop) { a; leave } if (!x) { b; leave } leave`: only the first exit has code after it.
   const { statements } = emit(
     regionModel([
       [0, expression(0, 'stop')],
       [1, { kind: 'branch', condition: 0, when: 'true', target: 4 }],
-      [2, block('log.push("ran");')],
-      [3, block('log.push("end");'), 5],
-      [5, { kind: 'leave' }],
-      [4, block('log.push("stopped");'), 6],
-      [6, { kind: 'leave' }],
-    ], 1),
+      [2, block('log.push("a");')],
+      [3, { kind: 'leave' }],
+      [4, expression(1, 'x')],
+      [5, { kind: 'branch', condition: 1, when: 'true', target: 8 }],
+      [6, block('log.push("b");')],
+      [7, { kind: 'leave' }],
+      [8, { kind: 'leave' }],
+    ], 2),
   )
-  const run = (stop) =>
+  const run = (stop, x) =>
     runHost(statements, {
-      params: ['stop'],
-      args: [stop],
+      params: ['stop', 'x'],
+      args: [stop, x],
       before: 'var log = [];',
       after: 'log.push("after"); return log',
     })
-  expect(run(false)).toEqual(['ran', 'end', 'after'])
-  expect(run(true)).toEqual(['stopped', 'after'])
+  expect(text(statements).match(/break region/g)).toHaveLength(1)
+  expect(run(false, false)).toEqual(['a', 'after'])
+  expect(run(true, false)).toEqual(['b', 'after'])
+  expect(run(true, true)).toEqual(['after'])
+})
+
+test('a region whose every exit ends it takes no label', () => {
+  // `if (p) leave; leave`: the test is all that is left, and a missing `p` still throws.
+  const { statements } = emit(
+    regionModel([
+      [0, expression(0, 'p')],
+      [1, { kind: 'branch', condition: 0, when: 'false', target: 3 }],
+      [2, { kind: 'leave' }],
+      [3, { kind: 'leave' }],
+    ], 1),
+  )
+  expect(text(statements)).not.toContain('region')
+  expect(() => runHost(statements, {})).toThrow('p is not defined')
 })
 
 // The tests are a switch only where its bodies share routes an if chain cannot express; these
@@ -210,4 +228,142 @@ test('an expression is not moved past a block that may change what it reads', ()
   expect(
     runHost(statements, { before: 'var a = 1, log = [];', after: 'return log' }),
   ).toEqual(['was set'])
+})
+
+// Nested loops whose inner loop is the outer body's last statement, the outer header a jump-only
+// block: the inner exit is the outer loop's back edge, and the walks through jump steps stop at
+// the header. (The plain form is the cell `nested-loop-ends-outer-body`.)
+const nestedLoopsText =
+  'log.push("start");\nwhile (j = 0, i++ < 2) {\n  while (j++ < 2) {\n    log.push(i + ":" + j);\n  }\n}'
+const runNestedLoops = (statements) =>
+  runHost(statements, { before: 'var i = 0, j, log = [];', after: 'return log' })
+
+test('an inner loop ending the body of a loop whose header is a jump step continues it', () => {
+  // 0: block; 1: goto 2; 2: goto 3 (the outer header); 3: c = outer test; 4: if (!c) goto 10;
+  // 5: d = inner test; 6: if (!d) goto 9; 7: block; 8: goto 5; 9: goto 2; 10: leave
+  const { statements } = emit(
+    regionModel([
+      [0, block('log.push("start");')],
+      [1, { kind: 'jump', target: 2 }],
+      [2, { kind: 'jump', target: 3 }],
+      [3, expression(0, '(j = 0, i++ < 2)')],
+      [4, { kind: 'branch', condition: 0, when: 'false', target: 10 }],
+      [5, expression(1, 'j++ < 2')],
+      [6, { kind: 'branch', condition: 1, when: 'false', target: 9 }],
+      [7, block('log.push(i + ":" + j);')],
+      [8, { kind: 'jump', target: 5 }],
+      [9, { kind: 'jump', target: 2 }],
+      [10, { kind: 'leave' }],
+    ], 2),
+  )
+  expect(text(statements)).toBe(nestedLoopsText)
+  expect(runNestedLoops(statements)).toEqual(['start', '1:1', '1:2', '2:1', '2:2'])
+})
+
+test('a loop in one arm leaving through jump steps meets the other arm where they lead', () => {
+  // 0: c = x > 0; 1: if (!c) goto 9; 2: block; 3: d = i < n; 4: if (!d) goto 7; 5: block;
+  // 6: goto 3; 7: goto 8; 8: goto 11; 9: goto 10; 10: goto 11; 11: goto 12; 12: block; 13: leave.
+  // The arms first share 11, a jump step; the loop leaves through 7, 8 and 11 to 12, so the
+  // statement closes at 12 too, and 12 is written once.
+  const { statements } = emit(
+    regionModel([
+      [0, expression(0, 'x > 0')],
+      [1, { kind: 'branch', condition: 0, when: 'false', target: 9 }],
+      [2, block('i = 0;')],
+      [3, expression(1, 'i < n')],
+      [4, { kind: 'branch', condition: 1, when: 'false', target: 7 }],
+      [5, block('log.push(i); i++;')],
+      [6, { kind: 'jump', target: 3 }],
+      [7, { kind: 'jump', target: 8 }],
+      [8, { kind: 'jump', target: 11 }],
+      [9, { kind: 'jump', target: 10 }],
+      [10, { kind: 'jump', target: 11 }],
+      [11, { kind: 'jump', target: 12 }],
+      [12, block('log.push("end");')],
+      [13, { kind: 'leave' }],
+    ], 2),
+  )
+  const run = (x) =>
+    runHost(statements, { params: ['x', 'n'], args: [x, 2], before: 'var log = [], i;', after: 'return log' })
+  expect(run(1)).toEqual([0, 1, 'end'])
+  expect(run(0)).toEqual(['end'])
+  expect(text(statements).match(/log\.push\("end"\)/g)).toHaveLength(1)
+})
+
+// A loop whose update is its continue target (a `continue` two `if`s deep jumps there) and whose
+// body ends in an `if` with an else: both arms reach the update by a `continue`, and the `if`
+// closes at the continue target, a stop as the loop's head and end are.
+test("an if whose arms both continue to the loop's update closes there", () => {
+  // 0: block; 1: c = i < L.length; 2: if (!c) goto 17; 3: d = L[i]; 4: if (!d) goto 9;
+  // 5: e = L[i] > 5; 6: if (!e) goto 8; 7: goto 15; 8: block; 9: f = L[i] > 1; 10: if (!f) goto 13;
+  // 11: block; 12: goto 15; 13: block; 14: goto 15; 15: block (the update); 16: goto 1; 17: leave
+  const { statements } = emit(
+    regionModel([
+      [0, block('i = 0;')],
+      [1, expression(0, 'i < L.length')],
+      [2, { kind: 'branch', condition: 0, when: 'false', target: 17 }],
+      [3, expression(1, 'L[i]')],
+      [4, { kind: 'branch', condition: 1, when: 'false', target: 9 }],
+      [5, expression(2, 'L[i] > 5')],
+      [6, { kind: 'branch', condition: 2, when: 'false', target: 8 }],
+      [7, { kind: 'jump', target: 15 }],
+      [8, block('log.push("x");')],
+      [9, expression(3, 'L[i] > 1')],
+      [10, { kind: 'branch', condition: 3, when: 'false', target: 13 }],
+      [11, block('log.push("big");')],
+      [12, { kind: 'jump', target: 15 }],
+      [13, block('log.push("small");')],
+      [14, { kind: 'jump', target: 15 }],
+      [15, block('i++;')],
+      [16, { kind: 'jump', target: 1 }],
+      [17, { kind: 'leave' }],
+    ], 4),
+  )
+  const code = text(statements)
+  expect(code).toMatch(/for \(; i < L\.length; i\+\+\)/)
+  expect(code.match(/i\+\+/g)).toHaveLength(1)
+  expect(
+    runHost(statements, {
+      before: 'var i, L = [1, 0, 2, 7, 3], log = [];',
+      after: 'return log',
+    }),
+  ).toEqual(['x', 'small', 'small', 'x', 'big', 'x', 'big'])
+})
+
+test('an arm leaving a loop beside one going on to the enclosing if\'s merge is the guard', () => {
+  // `while (i < L.length) { if (L[i] === 0) a; else if (L[i] === 1) b; else { c; break; } tail;
+  // if (more) d; }`: the inner test's branch arm leaves the loop, its other arm goes on to `tail`,
+  // where the outer `if` closes.
+  const { statements } = emit(
+    regionModel([
+      [0, expression(0, 'i < L.length')],
+      [1, { kind: 'branch', condition: 0, when: 'false', target: 17 }],
+      [2, expression(1, 'L[i] === 0')],
+      [3, { kind: 'branch', condition: 1, when: 'false', target: 6 }],
+      [4, block('log.push("a");')],
+      [5, { kind: 'jump', target: 12 }],
+      [6, expression(2, 'L[i] === 1')],
+      [7, { kind: 'branch', condition: 2, when: 'false', target: 10 }],
+      [8, block('log.push("b");')],
+      [9, { kind: 'jump', target: 12 }],
+      [10, block('log.push("c");')],
+      [11, { kind: 'jump', target: 17 }],
+      [12, block('log.push("tail"); i++;')],
+      [13, expression(3, 'more')],
+      [14, { kind: 'branch', condition: 3, when: 'false', target: 16 }],
+      [15, block('log.push("d");')],
+      [16, { kind: 'jump', target: 0 }],
+      [17, { kind: 'leave' }],
+    ], 4),
+  )
+  const run = (L, more) =>
+    runHost(statements, {
+      params: ['L', 'more'],
+      args: [L, more],
+      before: 'var i = 0, log = [];',
+      after: 'return log',
+    })
+  expect(text(statements)).not.toContain('while (true)')
+  expect(run([0, 1, 2, 0], 1)).toEqual(['a', 'tail', 'd', 'b', 'tail', 'd', 'c'])
+  expect(run([1, 0], 0)).toEqual(['b', 'tail', 'a', 'tail'])
 })

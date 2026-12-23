@@ -1,12 +1,5 @@
-import { closeConditional, loopStops } from './conditionals.js'
-import {
-  armAdjacency,
-  jumpStepResolver,
-  laterEnds,
-  successorMap,
-  normalAdjacency,
-  walkForward,
-} from './graph.js'
+import { armWalk, closeConditional, loopStops } from './conditionals.js'
+import { laterEnds, successorMap, walkForward } from './graph.js'
 import { isJumpStep } from '../model/model.js'
 
 // Switch regions: a chain of strict-equality tests on one discriminant, read back as a `switch`.
@@ -41,8 +34,8 @@ const RUN_BREAKING_KINDS = new Set([
 // into the next one, a default in the middle): a test in it whose arms meet without a first
 // block. The switch ends at the block every body's normal exit reaches; its clauses are ordered so
 // that each body falling into another is followed by it, a default placed where that holds.
-export function findSwitchRegions(blocks, edges, graph, loops, control) {
-  return new SwitchFinder(blocks, edges, graph, loops, control).find()
+export function findSwitchRegions(view, loops) {
+  return new SwitchFinder(view, loops).find()
 }
 
 // The operands of the `===` whose result the branch reads, when nothing after it writes the result
@@ -109,18 +102,23 @@ function orderClauses(cases, defaultEntry, fallsInto) {
 }
 
 // One function's switch chains: its two-way tests, the chains they head, and each chain's region.
+// The walks are the function view's: the conditional finder's arms, a jump step followed up to a
+// loop head, and the view's dominators.
 class SwitchFinder {
-  constructor(blocks, edges, graph, loops, control) {
+  constructor(view, loops) {
+    const { blocks, edges, graph } = view
+    this.view = view
     this.blocks = blocks
     this.edges = edges
     this.graph = graph
     this.loops = loops
-    this.normal = normalAdjacency(graph.adjacency)
-    this.arms = armAdjacency(graph, blocks, this.normal)
-    this.throughJumps = jumpStepResolver(blocks, this.normal)
-    this.blockById = new Map(blocks.map((block) => [block.id, block]))
+    this.normal = view.normalEdges
+    const walk = armWalk(blocks, graph, view.loopHeads)
+    this.arms = walk.adjacency
+    this.throughJumps = walk.throughJumps
+    this.blockById = view.blockById
     this.startPc = new Map(blocks.map((block) => [block.id, block.startPc]))
-    this.reachable = control.reachable
+    this.reachable = view.reachable
     this.predecessors = new Map(blocks.map((block) => [block.id, []]))
     for (const [source, successors] of this.normal)
       if (this.reachable.has(source))
@@ -159,10 +157,12 @@ class SwitchFinder {
     return this.blockById.get(id).instruction.operation
   }
 
+  // The jump steps before `id`'s entry, up to a loop head, where a loop's next pass starts.
   stepsTo(id) {
     const steps = []
     while (
       isJumpStep(this.blockById.get(id)) &&
+      !this.view.loopHeads.has(id) &&
       !steps.includes(id) &&
       this.next(id) !== null
     ) {
@@ -300,7 +300,7 @@ class SwitchFinder {
         !closeConditional(
           test,
           { adjacency: this.arms, throughJumps: this.throughJumps },
-          { stops: this.stopsOf(test.testBlockId) },
+          { stops: this.stopsOf(test.testBlockId), dom: this.view.dom },
         ).merge,
     )
   }
@@ -474,29 +474,54 @@ class SwitchBodies {
     return this.labeledBounds(end, members, candidates)
   }
 
-  // Whether the walk from `entry` reaches `candidate` before `end` or a stop.
-  reaches(entry, candidate, end) {
+  // Whether the walk from `entry` reaches `candidate` before `end`, a stop or a block of `avoid`.
+  reaches(entry, candidate, end, avoid = []) {
     const seen = new Set()
     const work = [entry]
     while (work.length) {
       const id = work.pop()
       if (id === candidate) return true
-      if (seen.has(id) || this.stops.has(id) || id === end) continue
+      if (
+        seen.has(id) ||
+        this.stops.has(id) ||
+        id === end ||
+        avoid.includes(id)
+      )
+        continue
       seen.add(id)
       work.push(...this.targets(id))
     }
     return false
   }
 
+  // Whether two clause bodies reach `candidate`, neither through another clause's entry: no clause
+  // can hold code two of them run without falling into each other, so it follows the switch.
+  sharedTail(candidate, end) {
+    if (this.entries.includes(candidate)) return false
+    const reaching = this.entries.filter((entry) =>
+      this.reaches(
+        entry,
+        candidate,
+        end,
+        this.entries.filter((other) => other !== entry),
+      ),
+    )
+    return reaching.length > 1
+  }
+
   // A labeled exit past the switch's tail leaves the tail's members open, so the end found first is
-  // past the tail. The end is then the nearest block every clause body reaches, and the blocks a
-  // body jumps to past it are later ends, each a labeled block headed by the switch.
+  // past the tail. The end is then the nearest block every clause body reaches, or that several
+  // share (`sharedTail`), and the blocks a body jumps to past it are later ends, each a labeled
+  // block headed by the switch.
   labeledBounds(end, members, candidates) {
     const targets = successorMap(this.finder.normal)
     let blockEnds = []
     for (const candidate of candidates) {
       if (candidate === end || this.stops.has(candidate)) continue
-      if (!this.entries.every((entry) => this.reaches(entry, candidate, end)))
+      if (
+        !this.entries.every((entry) => this.reaches(entry, candidate, end)) &&
+        !this.sharedTail(candidate, end)
+      )
         continue
       // What the bodies reach and the end's own walk does not: the code a labeled exit leaves.
       const after = new Set(

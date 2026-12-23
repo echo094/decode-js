@@ -208,13 +208,33 @@ export function laterEnds(inside, end, successors, transfers) {
   )
 }
 
-// Where flow entering `id` arrives once it has passed its jump steps.
-export function jumpStepResolver(blocks, normal) {
+// The loop heads: each block a normal edge from a block it dominates (a back edge) enters.
+function loopHeads(normal, reachable, dom) {
+  return new Set(
+    [...normal]
+      .filter(([source]) => reachable.has(source))
+      .flatMap(([source, successors]) =>
+        successors
+          .map(({ target }) => target)
+          .filter((target) => dom.dominates(target, source)),
+      ),
+  )
+}
+
+const NO_STOPS = new Set()
+
+// Where flow entering `id` arrives once it has passed its jump steps. A loop head (`heads`) is
+// where flow arrives even when it runs nothing: a jump to it starts the loop's next pass, which
+// the step after it does not. A caller's `stops` (an enclosing statement's ends) are not passed
+// either.
+export function jumpStepResolver(blocks, normal, heads = new Set()) {
   const blockById = new Map(blocks.map((block) => [block.id, block]))
-  return (id) => {
+  return (id, stops = NO_STOPS) => {
     const seen = new Set()
     while (
       isJumpStep(blockById.get(id)) &&
+      !heads.has(id) &&
+      !stops.has(id) &&
       !seen.has(id) &&
       normal.get(id)?.length === 1
     ) {
@@ -295,7 +315,12 @@ export class FunctionGraph {
     this.dom = dom
     this.predecessors = predecessors
     this.normalEdges = normalAdjacency(this.graph.adjacency)
-    this.throughJumps = jumpStepResolver(blocks, this.normalEdges)
+    this.loopHeads = loopHeads(this.normalEdges, this.reachable, dom)
+    this.throughJumps = jumpStepResolver(
+      blocks,
+      this.normalEdges,
+      this.loopHeads,
+    )
     // The walks read the normal successors by block.
     this.normalSuccessors = successorMap(this.normalEdges)
   }

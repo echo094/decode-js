@@ -2,6 +2,7 @@ import * as t from '@babel/types'
 import { emitInstruction, valueExpression } from './render.js'
 import { literalNode } from '../model/operations.js'
 import { decline, isJumpStep, requireValue } from '../model/model.js'
+import { withoutTail } from './tail-transfers.js'
 
 // Each region of a kind by the block that heads it.
 function regionsBy(regions, kind, key, value = (region) => region) {
@@ -141,13 +142,25 @@ export class EmitState {
     return transfer(t.identifier(target.label))
   }
 
-  // The body's last `continue`, to its own loop, the innermost there, is the back edge the native
-  // loop takes.
-  withoutBackEdge(statements) {
-    const last = statements.at(-1)
-    return last?.type === 'ContinueStatement' && !last.label
-      ? statements.slice(0, -1)
+  // The back edge the native loop takes: an unlabeled `continue` where a walked body ends, to its
+  // own loop, the innermost there. Only a body whose every path ends in a transfer ends where the
+  // loop goes on; one with an open path is followed by its `break`.
+  withoutBackEdge({ statements, terminated }) {
+    return terminated
+      ? withoutTail(statements, this.tail('ContinueStatement', null))
       : statements
+  }
+
+  // The statements of a block labeled `label` without the `break label` that ends them: running off
+  // the block goes where it leads. An open path runs off the block too, so every body may drop them.
+  withoutTailBreak(statements, label) {
+    return withoutTail(statements, this.tail('BreakStatement', label))
+  }
+
+  // The transfer to drop, with the names given so far to the function's own variables.
+  tail(type, label) {
+    const named = this.frame.variables.named()
+    return { type, label, variables: new Set(named.map(({ name }) => name)) }
   }
 
   // A loop or switch statement, under its label only when a transfer names it.

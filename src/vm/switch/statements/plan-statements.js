@@ -176,13 +176,7 @@ function findRegions(view) {
   const pass = (switchEnds) => {
     const statements = findStatementRegions(view, switchEnds)
     const loops = findNaturalLoops(view, statements)
-    const switchRows = findSwitchRegions(
-      view.blocks,
-      view.edges,
-      view.graph,
-      loops,
-      view.control,
-    )
+    const switchRows = findSwitchRegions(view, loops)
     return { statements, loops, switchRows }
   }
   const first = pass()
@@ -234,7 +228,7 @@ function findConditionals(view, statements, loops, switches, switchBlocks) {
   return closeConditionals(
     tests,
     enclosingStops(tests, loops, switches, statements),
-    armWalk(view.blocks, view.graph),
+    armWalk(view.blocks, view.graph, view.loopHeads),
     [...labeledRows(statements), ...switchBlocks],
     view.dom,
   )

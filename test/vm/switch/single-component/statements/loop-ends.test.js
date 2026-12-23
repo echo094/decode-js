@@ -283,3 +283,44 @@ test.each([
     }
   },
 )
+
+test("an arm leaving the loop beside one entering the loop's update ends in its break", () => {
+  // `for (i = 0; i < N; i++) { if (i === 1) { if (F) HIT = i; break; } }`, each of the inner
+  // test's arms jumping to the loop's exit on its own, the other arm of `i === 1` falling into
+  // the update: the arms go on to the exit and to the update, so the exit's arm ends in `break`.
+  const operations = [
+    literalOf(0, 0),
+    { kind: 'global-read', destination: 1, name: 'N' },
+    compareInto(2, '<', 0, 1),
+    { kind: 'branch', condition: 2, when: 'false', target: 15 },
+    literalOf(1, 4),
+    compareInto(3, '===', 0, 4),
+    { kind: 'branch', condition: 3, when: 'false', target: 12 },
+    { kind: 'global-read', destination: 5, name: 'F' },
+    { kind: 'branch', condition: 5, when: 'false', target: 11 },
+    { kind: 'global-write', name: 'HIT', source: 0 },
+    { kind: 'jump', target: 15 },
+    { kind: 'jump', target: 15 },
+    literalOf(1, 6),
+    {
+      kind: 'assign',
+      destination: 0,
+      value: { kind: 'binary', operator: '+', left: 0, right: 6 },
+    },
+    { kind: 'jump', target: 1 },
+    { kind: 'global-write', name: 'RESULT', source: 0 },
+    { kind: 'return', source: 0 },
+  ]
+  const { output } = emitVmSwitchProgram(casesOf(operations, 7))
+  for (const [N, F, HIT, RESULT] of [
+    [5, 1, 1, 1],
+    [5, 0, null, 1],
+    [1, 1, null, 1],
+    [0, 1, null, 0],
+  ]) {
+    const context = { N, F, HIT: null, RESULT: null }
+    context.globalThis = context
+    runSource(output, context)
+    expect([context.HIT, context.RESULT]).toEqual([HIT, RESULT])
+  }
+})

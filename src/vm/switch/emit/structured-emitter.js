@@ -11,6 +11,7 @@ import { ConditionalRegions } from './conditional-region.js'
 import { SwitchRegions } from './switch-region.js'
 import { LoopRegions } from './loop-region.js'
 import { TryRegions } from './try-region.js'
+import { neededLabel } from './tail-transfers.js'
 import { CONTINUING_EDGES } from '../model/control.js'
 
 /**
@@ -53,6 +54,13 @@ class StructuredFunctionEmitter {
           'unemittable-structured-control',
           `Structured path revisits block ${current} without a proved loop`,
         )
+      // The active loop's own header, reached once the walk has started (after a nested statement
+      // that continues there), is its back edge.
+      const active = this.state.activeLoop(context)
+      if (visited.size && active?.headerBlockId === current) {
+        statements.push(this.state.transferTo('continue', active, context))
+        return { statements, nextBlockId: current, terminated: true }
+      }
       visited.add(current)
       const result = this.statementAt(current, stopIds, context)
       statements.push(...result.statements)
@@ -72,9 +80,7 @@ class StructuredFunctionEmitter {
       ?.findLast((end) => !context.openBlocks?.includes(end))
     if (blockEnd)
       return {
-        statements: [
-          this.emitLabeledBlock(current, blockEnd, stopIds, context),
-        ],
+        statements: this.emitLabeledBlock(current, blockEnd, stopIds, context),
         nextBlockId: blockEnd,
         terminated: false,
       }
@@ -131,7 +137,8 @@ class StructuredFunctionEmitter {
   }
 
   // A labeled block around what starts at `start`: every jump to its end is a `break`. Its other
-  // ends, nearer, are blocks nested inside it.
+  // ends, nearer, are blocks nested inside it. A `break` the block ends in is not written, nor the
+  // label when no other is left.
   emitLabeledBlock(start, end, stopIds, context) {
     const label = `__recovered_block_${this.state.functionId}_${this.state.blockNumber++}`
     const block = { kind: 'block', exitTargets: new Set([end]), label }
@@ -141,10 +148,26 @@ class StructuredFunctionEmitter {
       loops: [...context.loops, block],
       enclosing: [...(context.enclosing ?? context.loops), block],
     })
-    return t.labeledStatement(
-      t.identifier(label),
-      t.blockStatement(body.statements),
+    if (!body.terminated && body.nextBlockId !== end)
+      body.statements.push(this.leaveBlock(end, body.nextBlockId, context))
+    return neededLabel(
+      t.labeledStatement(
+        t.identifier(label),
+        t.blockStatement(this.state.withoutTailBreak(body.statements, label)),
+      ),
     )
+  }
+
+  // A labeled block's body that goes on past the block's end, to an enclosing statement's: the
+  // transfer that takes it there, since running off the block would run what follows the block.
+  leaveBlock(end, target, context) {
+    const transfer = this.state.loopTransfer(context, target)
+    if (!transfer)
+      decline(
+        'unemittable-structured-control',
+        `Labeled block ending at ${end} goes on to ${target}, no enclosing statement's end`,
+      )
+    return this.state.transferTo(transfer.kind, transfer.loop, context)
   }
 
   emitBlock(block, context, stopIds) {
@@ -267,8 +290,8 @@ class StructuredFunctionEmitter {
     return { statements: [statement], nextBlockId: null, terminated: true }
   }
 
-  // A region's exit: a `break` out of the region's labeled block, which the region's assembly drops
-  // where it is the block's last statement.
+  // A region's exit: a `break` out of the region's labeled block, dropped where it ends the block
+  // (`emit`).
   renderLeave(block, instruction) {
     const { frame } = this.state
     const outgoing = this.state.outgoing(block)
@@ -331,7 +354,10 @@ class StructuredFunctionEmitter {
         `Structured function ${state.functionId} has no complete natural exit`,
       )
     state.requireReachableCoverage()
-    return result.statements
+    const { region } = state.frame
+    return region
+      ? state.withoutTailBreak(result.statements, region.label)
+      : result.statements
   }
 }
 

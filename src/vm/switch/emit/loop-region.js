@@ -189,7 +189,7 @@ export class LoopRegions {
       )
     const statements = [
       ...(forIn ? [] : (headTest.bodyStatements ?? [])),
-      ...this.state.withoutBackEdge(body.statements),
+      ...this.state.withoutBackEdge(body),
     ]
     if (!body.terminated)
       statements.push(this.state.transferTo('break', active, inner))
@@ -240,7 +240,7 @@ export class LoopRegions {
       )
     if (!region.testBlockIds) return this.whileTrue(active, inner, region, body)
     // The body's own end reaches the test as do-while's native flow does.
-    const statements = this.state.withoutBackEdge(body.statements)
+    const statements = this.state.withoutBackEdge(body)
     if (!body.terminated)
       statements.push(this.state.transferTo('break', active, inner))
     const loop = t.doWhileStatement(
@@ -257,7 +257,7 @@ export class LoopRegions {
   // A loop whose test stays in its body: `while (true)`, or `for (; ; update)` with a continue
   // target, its body ending in `break` where it runs out.
   whileTrue(active, inner, region, body) {
-    const statements = [...body.statements]
+    const statements = [...this.state.withoutBackEdge(body)]
     if (!body.terminated)
       statements.push(this.state.transferTo('break', active, inner))
     const block = t.blockStatement(statements)
