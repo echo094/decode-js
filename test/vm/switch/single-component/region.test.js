@@ -61,8 +61,8 @@ const text = (statements) => generate(t.program(statements)).code
 function runHost(statements, { params = [], args = [], before = '', after = '' }) {
   const source = `RESULT = (function host(${params.join(',')}) { ${before}
 ${text(statements)}
-${after} })(${args.map((value) => JSON.stringify(value)).join(',')})`
-  const context = { RESULT: undefined }
+${after} })(...ARGS)`
+  const context = { RESULT: undefined, ARGS: args }
   runSource(source, context)
   return context.RESULT
 }
