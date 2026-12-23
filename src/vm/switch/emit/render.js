@@ -92,7 +92,7 @@ export function closureCaptures(frame, operation) {
         'Closure contains an invalid capture pair',
       )
     if (capture.kind === 'local')
-      return registerName(frame.functionId, capture.index)
+      return frame.variables.captured(capture.index).name
     if (capture.kind === 'upvalue') return captureName(frame, capture.index)
     return decline(
       'unsupported-capture-kind',
@@ -150,7 +150,7 @@ function operandSource(frame, instruction) {
       return literalNode(instruction.literalReads.get(register))
     const producer = instruction.foldedReads?.get(register)
     if (producer) return valueExpression(frame, producer)
-    return name(registerName(frame.functionId, register))
+    return frame.variables.read(instruction.pc, register)
   }
 }
 
@@ -478,11 +478,16 @@ export function emitInstruction(frame, instruction, emissionMode = 'dispatch') {
       ? [setPc(pcNode(nextPc)), continueDispatch()]
       : []
   const destination = () =>
-    name(registerName(frame.functionId, operation.destination))
+    frame.variables.write(instruction.pc, operation.destination)
+  // An object literal's register is defined by its object case, the unit's first part.
   if (instruction.unit)
     return [
       assign(
-        name(registerName(frame.functionId, instruction.unit.destination)),
+        frame.variables.write(
+          instruction.pc,
+          instruction.unit.destination,
+          instruction.unit.parts[0].pc,
+        ),
         objectLiteralExpression(frame, instruction),
       ),
       ...next,

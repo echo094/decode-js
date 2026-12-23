@@ -107,22 +107,24 @@ test('the program driver returns its root function node, in its tree', () => {
   expect(root.type).toBe('FunctionDeclaration')
 })
 
-test('the program driver returns each declared variable with its function and register', () => {
+test('the program driver returns each declared variable with its function, register and web', () => {
   const { output, variables } = emitVmSwitchProgram(model)
   expect(emitRun(model).result).toBe(30)
   const declared = declaredBindings(output)
   expect([...variables.keys()].sort()).toEqual([...declared.keys()].sort())
   expect(variables.size).toBeGreaterThan(0)
-  for (const [name, { functionId, register }] of variables) {
+  for (const [name, { functionId, register, web }] of variables) {
     const node = declared.get(name)
     expect(node.type).toBe(
       functionId === 0 ? 'FunctionDeclaration' : 'FunctionExpression',
     )
-    expect(name).toBe(`__recovered_r_${functionId}_${register}`)
+    const base = `__recovered_r_${functionId}_${register}`
+    expect(name).toBe(web === 1 ? base : `${base}_${web}`)
   }
   expect([...variables.values()]).toContainEqual({
     functionId: 1,
     register: 0,
+    web: 1,
   })
 })
 

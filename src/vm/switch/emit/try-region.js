@@ -2,7 +2,6 @@ import * as t from '@babel/types'
 import {
   functionRegisterSet,
   localCaptureRegisterSet,
-  registerName,
 } from '../model/operations.js'
 import { decline, requireValue } from '../model/model.js'
 
@@ -238,10 +237,11 @@ export class TryRegions {
         next = handler.nextBlockId
     }
     const error = () => t.identifier('__recovered_error')
-    const register = registerName(
-      this.state.functionId,
+    // The caught value's definitions are the routes into the handler: named at its entry.
+    const register = this.state.frame.variables.read(
+      setup.operation.target,
       setup.operation.exceptionRegister,
-    )
+    ).name
     // The parameter names the function and the driver run, as `vmFunction` names a function
     // node: a frontend selects the caught errors one run wrote by this mark, never by the name.
     const parameter = error()

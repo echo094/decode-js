@@ -97,14 +97,15 @@ function parameterRegisters(frame, functionRecord, read) {
 
 // A function's rendering frame: `functionId`; `root`, the program's entry; `captures`, the
 // register each capture index names (resolved at the closure site that created this invocation);
-// `closures`, each closure site's function expression by PC, written before the function itself.
+// `closures`, each closure site's function expression by PC, written before the function itself;
+// `variables`, the variable each read and write names (`emit/variables.js`).
 //
-// The opening of a function, `{ params, prologue, variables }`: its parameters, the parameter registers up to
-// the last one read (the rest register as `...`; the root has none), or a host function's
-// (`hostParams`, a model carrying host code) its host names, which no register receives, and no
-// argument array; then the prologue: the other
-// `registers` declared, and the argument array, when its register (`paramCount`) is read, from the
-// call's own arguments. With `reachingDefinitions` (a structured function's
+// The opening of a function, `{ params, prologue, variables }`, once its body is rendered: its
+// parameters, the parameter registers up to the last one read (the rest register as `...`; the
+// root has none), or a host function's (`hostParams`, a model carrying host code) its host names,
+// which no register receives, and no argument array; then the prologue: every other variable the
+// rendering named declared, and the argument array, when its register (`paramCount`) is read, from
+// the call's own arguments. With `reachingDefinitions` (a structured function's
 // solver result) the array is bound only where its entry value reaches a read or a closure
 // captures the register: a write before every read leaves the binding nothing to give.
 export function functionHead(
@@ -136,14 +137,18 @@ export function functionHead(
         index === rest ? t.restElement(register(index)) : register(index),
       )
   const prologue = []
-  const declared = [...registers]
-    .filter((index) => !parameters.includes(index))
-    .sort((left, right) => left - right)
+  // Every other variable the rendering named (`frame.variables`), each register one per web.
+  const parameterNames = new Set(
+    parameters.map((index) => registerName(functionId, index)),
+  )
+  const declared = frame.variables
+    .named()
+    .filter(({ name }) => !parameterNames.has(name))
   if (declared.length > 0)
     prologue.push(
       t.variableDeclaration(
         'let',
-        declared.map((index) => t.variableDeclarator(register(index))),
+        declared.map(({ name }) => t.variableDeclarator(t.identifier(name))),
       ),
     )
   const argumentsRegister = functionRecord.paramCount
@@ -174,11 +179,15 @@ export function functionHead(
         ),
       ),
     )
-  // The registers the head binds, each a variable of the function: its parameters and the rest.
-  const variables = [...parameters, ...declared].map((index) => ({
-    register: index,
-    name: registerName(functionId, index),
-  }))
+  // The variables the head binds, `{ name, register, web }`: its parameters and the rest.
+  const variables = [
+    ...parameters.map((index) => ({
+      name: registerName(functionId, index),
+      register: index,
+      web: 1,
+    })),
+    ...declared,
+  ]
   return { params, prologue, variables }
 }
 

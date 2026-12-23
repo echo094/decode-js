@@ -1,6 +1,6 @@
 import * as t from '@babel/types'
 import { emitInstruction, valueExpression } from './render.js'
-import { literalNode, registerName } from '../model/operations.js'
+import { literalNode } from '../model/operations.js'
 import { decline, isJumpStep, requireValue } from '../model/model.js'
 
 // Each region of a kind by the block that heads it.
@@ -168,7 +168,7 @@ export class EmitState {
     if (literal) return literalNode(literal.value)
     const producer = this.effective.foldAt(pc, register)
     if (producer) return valueExpression(this.frame, producer)
-    return t.identifier(registerName(this.functionId, register))
+    return this.frame.variables.read(pc, register)
   }
 
   // Whether the read at `pc` is a folded producer's expression.
