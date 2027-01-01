@@ -9,6 +9,8 @@ import {
   armOrder,
   literalOf,
   compareInto,
+  placed,
+  writesOf,
 } from './models.js'
 
 test.each(['structured', 'dispatch'])(
@@ -311,3 +313,75 @@ test('a back edge the body ends with is dropped, and then the one it uncovers', 
   runSource(output, context)
   expect(context).toMatchObject({ X: 1, Y: 2, RESULT: 3 })
 })
+
+test.each([
+  [
+    // `return 'v'`: its value goes to the payload r2, which the pad returns.
+    'a return',
+    [
+      literalOf('v', 0),
+      {
+        kind: 'assign',
+        destination: 2,
+        value: { kind: 'register', index: 0 },
+      },
+    ],
+    [{ kind: 'return', source: 2 }],
+    /if \(C\) \{[^}]*return (?:\w+|"v");\s*\}/,
+  ],
+  [
+    // `L: { try { if (C) break L; ... } ... }`: code no reachable statement ends at.
+    'a jump where no statement ends',
+    [],
+    [{ kind: 'jump', target: 'past' }],
+    /if \(C\) \{\s*return;\s*\}/,
+  ],
+])(
+  'an exit whose finalizer never completes is written, though its pad never runs: %s',
+  (name, payload, pad, written) => {
+    // The compiler's `try { if (C) <exit>; B = 'b'; } finally { F = 'f'; return; }`.
+    const operations = placed([
+      {
+        kind: 'finally-setup',
+        target: 'finalizer',
+        continuation: 1,
+        payload: 2,
+        throwPad: 'rethrow',
+      },
+      { kind: 'global-read', destination: 0, name: 'C' },
+      { kind: 'branch', condition: 0, when: 'false', target: 'rest' },
+      ...payload,
+      literalOf({ place: 'pad' }, 1),
+      { kind: 'handler-pop' },
+      { kind: 'jump', target: 'finalizer' },
+      'rest',
+      literalOf('b', 0),
+      { kind: 'global-write', name: 'B', source: 0 },
+      // The body's own end pops first.
+      { kind: 'handler-pop' },
+      literalOf({ place: 'after' }, 1),
+      { kind: 'jump', target: 'finalizer' },
+      'finalizer',
+      literalOf('f', 0),
+      { kind: 'global-write', name: 'F', source: 0 },
+      { kind: 'return', source: 0 },
+      { kind: 'indirect-jump', source: 1 },
+      'rethrow',
+      { kind: 'throw', source: 2 },
+      'after',
+      { kind: 'global-write', name: 'AFTER', source: 0 },
+      'pad',
+      ...pad,
+      'past',
+      { kind: 'global-write', name: 'PAST', source: 0 },
+      { kind: 'return', source: 0 },
+    ])
+    const { output } = emitVmSwitchProgram(casesOf(operations, 4))
+    expect(output).toMatch(written)
+    expect(writesOf(output, { C: [1] })).toEqual([['F', 'f']])
+    expect(writesOf(output, { C: [0] })).toEqual([
+      ['B', 'b'],
+      ['F', 'f'],
+    ])
+  },
+)
