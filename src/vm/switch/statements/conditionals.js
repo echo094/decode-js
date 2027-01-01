@@ -16,15 +16,83 @@ const NO_HOLDING = Object.freeze({
   merges: new Set(),
 })
 
+const NO_ROUTES = Object.freeze({
+  finalizers: new Set(),
+  completing: new Set(),
+})
+
+// The routes from `id` that leave the innermost try statement holding `id` for the finalizer of a
+// finally region around that statement. Every exit of such a region runs its finalizer
+// (`finalizers`), so routes meet there without any statement inside the region closing there: a
+// route into one ends as a return does. One whose exit lands at the finally statement's own end
+// completes that statement and goes on, unless a jump there is a `continue` or a `break`
+// (`transfers`, the enclosing loops' and switches' stops): `completing` are the blocks it enters the
+// finalizer from. Statements run outermost first.
+export function leavingRoutes(view, statements, id, transfers) {
+  const tries = statements.filter(({ kind }) => kind === 'try')
+  const innermost = tries.findLast(({ members }) => members.has(id))
+  const finalizers = new Set()
+  const completing = new Set()
+  for (const record of view.stateIn.get(view.blockById.get(id).startPc) ?? []) {
+    const setupId = view.graph.byPc.get(record.setupPc).id
+    if (record.kind !== 'finally' || setupId === innermost?.head) continue
+    finalizers.add(view.graph.byPc.get(record.target).id)
+    const end = tries.find(({ head }) => head === setupId)?.continuation
+    if (!end || transfers.has(end)) continue
+    for (const source of completingTails(view, record, end))
+      completing.add(source)
+  }
+  return { finalizers, completing }
+}
+
+// The last block of each exit tail of a finally region (`record`) whose literal names a pad that
+// leads to `end`: from the write of the literal, straight to the jump into the finalizer.
+function completingTails(view, record, end) {
+  const finalizer = view.graph.byPc.get(record.target).id
+  const sources = []
+  for (const { id, instruction } of view.blocks) {
+    const { kind, destination, value } = instruction.operation
+    if (
+      kind !== 'assign' ||
+      destination !== record.continuation ||
+      value.kind !== 'literal' ||
+      !view.reachable.has(id)
+    )
+      continue
+    const pad = view.graph.byPc.get(value.value)
+    if (!pad || view.throughJumps(pad.id, new Set([end])) !== end) continue
+    const seen = new Set()
+    let source = id
+    while (!seen.has(source) && view.normalNext(source).length === 1) {
+      seen.add(source)
+      const [next] = view.normalNext(source)
+      if (next === finalizer) {
+        sources.push(source)
+        break
+      }
+      source = next
+    }
+  }
+  return sources
+}
+
 // The heads, ends and trailing-run heads of every loop whose body holds `id`.
 export function loopStops(loops, id) {
+  return [...loopBounds(loops, id), ...trailingRuns(loops, id)]
+}
+
+// The heads and ends alone: what a jump there always is, whatever the trailing run proves to be.
+export function loopBounds(loops, id) {
   return loops
     .filter((loop) => loop.bodyBlockIds.includes(id))
-    .flatMap((loop) => [
-      loop.headerBlockId,
-      loop.continuationBlockId,
-      loop.trailing[0],
-    ])
+    .flatMap((loop) => [loop.headerBlockId, loop.continuationBlockId])
+    .filter(Boolean)
+}
+
+export function trailingRuns(loops, id) {
+  return loops
+    .filter((loop) => loop.bodyBlockIds.includes(id))
+    .map((loop) => loop.trailing[0])
     .filter(Boolean)
 }
 
@@ -70,22 +138,25 @@ function testAt(block, outgoing, graph) {
 // entry a fallthrough. The end of the innermost try holding the test is that statement's end, a
 // stop like a loop's: an arm reaching it leaves the try, never running on into the code after it.
 // A catch whose block never completes normally ends at its layout end, a stop too; only a
-// reachable end closes an arm that alone reaches it.
-export function enclosingStops(tests, loops, switches, statements) {
+// reachable end closes an arm that alone reaches it. `left` are the routes by which an arm
+// leaves that try for an outer finalizer (`leavingRoutes`).
+export function enclosingStops(tests, view, { loops, switches, statements }) {
   const tries = statements.filter(({ kind }) => kind === 'try')
   return new Map(
     tests.map(({ testBlockId: id }) => {
       const tryEnd = innermostTryEnd(tries, id)
+      const transfers = [...loopStops(loops, id), ...switchStops(switches, id)]
+      const stops = [
+        ...transfers,
+        ...(tryEnd ? [tryEnd] : []),
+        ...layoutEnds(tries, id),
+      ]
       return [
         id,
         {
-          stops: [
-            ...loopStops(loops, id),
-            ...switchStops(switches, id),
-            ...(tryEnd ? [tryEnd] : []),
-            ...layoutEnds(tries, id),
-          ],
+          stops,
           tryEnd,
+          left: leavingRoutes(view, statements, id, new Set(transfers)),
         },
       ]
     }),
@@ -141,7 +212,7 @@ export function armWalk(blocks, graph, heads) {
 // so a test there closes without reading through the block's end. The merges of the conditionals
 // holding the test, no stops, tell which of its arms goes on.
 function holdingStops(id, enclosing, labeled, conditionals, dom) {
-  const { stops, tryEnd } = enclosing.get(id)
+  const { stops, tryEnd, left } = enclosing.get(id)
   const holding = { ends: new Set(), inner: new Set(), merges: new Set() }
   const blockStops = []
   for (const row of labeled) {
@@ -163,12 +234,12 @@ function holdingStops(id, enclosing, labeled, conditionals, dom) {
       !bounds.has(merge)
     )
       holding.merges.add(merge)
-  return { stops: bounds, tryEnd, holding, dom }
+  return { stops: bounds, tryEnd, left, holding, dom }
 }
 
 // The blocks an arm reaches from `start` without entering a stop, and the stops it reaches; an
-// arm starting at a stop is empty and reaches that stop.
-function walkArm(start, adjacency, stops) {
+// arm starting at a stop is empty and reaches that stop. A route of `left` ends as a return does.
+function walkArm(start, adjacency, { stops, left = NO_ROUTES }) {
   const blocks = new Set()
   const ends = new Set(stops.has(start) ? [start] : [])
   const work = stops.has(start) ? [] : [start]
@@ -178,7 +249,8 @@ function walkArm(start, adjacency, stops) {
     blocks.add(id)
     for (const { target } of adjacency.get(id) ?? [])
       if (stops.has(target)) ends.add(target)
-      else work.push(target)
+      else if (!left.finalizers.has(target) || left.completing.has(id))
+        work.push(target)
   }
   return { blocks, ends }
 }
@@ -192,8 +264,8 @@ function walkArm(start, adjacency, stops) {
 // close nowhere.
 export function closeConditional(test, walk, bounds) {
   const arms = {
-    branch: walkArm(test.branchId, walk.adjacency, bounds.stops),
-    fallthrough: walkArm(test.fallthroughId, walk.adjacency, bounds.stops),
+    branch: walkArm(test.branchId, walk.adjacency, bounds),
+    fallthrough: walkArm(test.fallthroughId, walk.adjacency, bounds),
   }
   const common = [...arms.branch.blocks].filter((id) =>
     arms.fallthrough.blocks.has(id),

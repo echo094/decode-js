@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import PluginCommon from './plugin/common.js'
+import PluginCyJsvmp from './plugin/cy-jsvmp.js'
 import PluginJjencode from './plugin/jjencode.js'
 import PluginJsconfuser from './plugin/jsconfuser.js'
 import PluginSojson from './plugin/sojson.js'
@@ -40,6 +41,7 @@ console.log(`Output: ${decodeFile}`)
 
 const plugins = {
   common: PluginCommon,
+  'cy-jsvmp': PluginCyJsvmp,
   jjencode: PluginJjencode,
   jsconfuser: PluginJsconfuser,
   sojson: PluginSojson,

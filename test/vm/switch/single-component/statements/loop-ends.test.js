@@ -8,6 +8,8 @@ import {
   add1,
   compareInto,
   loopEndOps,
+  placed,
+  writesOf,
 } from '../models.js'
 
 test('a nested exit past a tail of several blocks ends its labeled block where the exit lands', () => {
@@ -323,4 +325,57 @@ test("an arm leaving the loop beside one entering the loop's update ends in its 
     runSource(output, context)
     expect([context.HIT, context.RESULT]).toEqual([HIT, RESULT])
   }
+})
+
+test("a loop before the outer loop's break ends where the outer loop does", () => {
+  // `while (I < 9) { I = I + 1; if (I > F) { while (J < 5) { if (J === S) break; A = J; J = J + 1; }
+  // break; } B = I; } RESULT = I;`: the inner loop's own break and the outer one arrive at one block,
+  // and each is written bare where it stands.
+  const step = (register) => [
+    literalOf(1, 2),
+    compareInto(register, '+', register, 2),
+  ]
+  const operations = placed([
+    literalOf(0, 0),
+    literalOf(0, 1),
+    { kind: 'global-read', destination: 4, name: 'F' },
+    { kind: 'global-read', destination: 5, name: 'S' },
+    'outer',
+    literalOf(9, 2),
+    compareInto(3, '<', 0, 2),
+    { kind: 'branch', condition: 3, when: 'false', target: 'end' },
+    ...step(0),
+    compareInto(3, '>', 0, 4),
+    { kind: 'branch', condition: 3, when: 'false', target: 'rest' },
+    'inner',
+    literalOf(5, 2),
+    compareInto(3, '<', 1, 2),
+    { kind: 'branch', condition: 3, when: 'false', target: 'left' },
+    compareInto(3, '===', 1, 5),
+    { kind: 'branch', condition: 3, when: 'false', target: 'body' },
+    { kind: 'jump', target: 'left' },
+    'body',
+    { kind: 'global-write', name: 'A', source: 1 },
+    ...step(1),
+    { kind: 'jump', target: 'inner' },
+    'left',
+    { kind: 'jump', target: 'end' },
+    'rest',
+    { kind: 'global-write', name: 'B', source: 0 },
+    { kind: 'jump', target: 'outer' },
+    'end',
+    ...loopEndOps,
+  ])
+  const { output } = emitVmSwitchProgram(casesOf(operations, 6))
+  expect(output.match(/while \(\w+ < [59]\)/g)).toHaveLength(2)
+  expect(output.match(/break;/g)).toHaveLength(2)
+  expect(output).not.toMatch(/__recovered_(?:loop|block)_/)
+  for (const [F, S, expected] of [
+    [1, 2, ['B1', 'A0', 'A1', 'RESULT2']],
+    [0, 9, ['A0', 'A1', 'A2', 'A3', 'A4', 'RESULT1']],
+    [2, 0, ['B1', 'B2', 'RESULT3']],
+  ])
+    expect(
+      writesOf(output, { F: [F], S: [S] }).map((entry) => entry.join('')),
+    ).toEqual(expected)
 })

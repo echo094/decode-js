@@ -1,0 +1,16 @@
+var a = 6
+var o = { n: 6 }
+a += 4
+a -= 1
+a *= 5
+a /= 3
+a %= 8
+a <<= 3
+a |= 1
+a &= 61
+a ^= 2
+a >>= 1
+a >>>= 1
+o.n += 4
+o['n'] *= 2
+window.TEST_OUTPUT = [a, o.n]

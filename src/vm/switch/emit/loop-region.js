@@ -100,27 +100,17 @@ export class LoopRegions {
   }
 
   // The loop's statement: its one exit target (`end`), its label, the loop record (`active`) and
-  // the context its body is walked in (`inner`).
+  // the context its body is walked in (`inner`). An enclosing loop or switch may end at the same
+  // block: the loop's own `break` arrives there, and the walk around the loop, which stops at it,
+  // writes the enclosing statement's.
   openLoop(region, context) {
     if (region.continuationBlockId === null)
       decline(
         'unemittable-structured-control',
         `Natural loop ${region.headerBlockId} has no continuation`,
       )
-    const parentLoops = context.loops
-    const exitTargets = new Set(
-      [region.continuationBlockId].filter(
-        (target) =>
-          !parentLoops.some(
-            (loop) => loop.kind !== 'block' && loop.exitTargets.has(target),
-          ),
-      ),
-    )
-    if (exitTargets.size !== 1)
-      decline(
-        'unemittable-structured-control',
-        `Natural loop ${region.headerBlockId} continues at an enclosing loop's exit`,
-      )
+    const end = region.continuationBlockId
+    const exitTargets = new Set([end])
     const label = `__recovered_loop_${this.state.functionId}_${this.state.loopNumber++}`
     const active = {
       headerBlockId: region.headerBlockId,
@@ -133,7 +123,6 @@ export class LoopRegions {
       loops: [...context.loops, active],
       enclosing: [...(context.enclosing ?? context.loops), active],
     }
-    const [end] = exitTargets
     return { active, inner, exitTargets, end }
   }
 

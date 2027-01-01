@@ -22,7 +22,10 @@ export default defineConfig({
     // generated before any test runs
     // (test/vm/jsconfuser-vm/support/generate-input-cells.js); the pinned
     // encoder needs a JDK on PATH or JAVA_HOME for its minify cells.
-    "globalSetup": ['./test/vm/jsconfuser-vm/support/generate-input-cells.js'],
+    "globalSetup": [
+      './test/vm/jsconfuser-vm/support/generate-input-cells.js',
+      './test/vm/cy-jsvmp/support/prepare-encoder.js',
+    ],
     "passWithNoTests": true,
     // The heaviest jsconfuser and VM cases decode whole real-encoder samples,
     // and their time grows several-fold under v8 coverage and full parallel

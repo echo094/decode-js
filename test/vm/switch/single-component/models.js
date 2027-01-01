@@ -66,6 +66,28 @@ export function casesOf(operations, registerCount) {
   )
 }
 
+// Operations with named places: a string marks the place of the next operation, and a `target`, a
+// `throwPad` or a literal `{ place }` names one.
+export function placed(items) {
+  const places = new Map()
+  const operations = []
+  for (const item of items)
+    if (typeof item === 'string') places.set(item, operations.length)
+    else operations.push(item)
+  const pcOf = (place) =>
+    typeof place === 'string' ? places.get(place) : place
+  return operations.map((operation) => ({
+    ...operation,
+    ...('target' in operation ? { target: pcOf(operation.target) } : {}),
+    ...('throwPad' in operation ? { throwPad: pcOf(operation.throwPad) } : {}),
+    ...(operation.value?.value?.place
+      ? {
+          value: { kind: 'literal', value: pcOf(operation.value.value.place) },
+        }
+      : {}),
+  }))
+}
+
 // Run the program; return RESULT, the copy proofs and the declared and used registers.
 export function emitCopies(model) {
   const { output, simplification } = emitVmSwitchProgram(model)
@@ -348,4 +370,21 @@ export function runRoutes(output, names, rows) {
     runSource(output, context)
     expect(names.filter((name) => context[name] !== null)).toEqual(written)
   }
+}
+
+// Run `output` with each global of `reads` answering its listed values in turn; return the globals
+// it wrote, in order, each with its value.
+export function writesOf(output, reads = {}) {
+  const seen = []
+  const queues = structuredClone(reads)
+  const context = new Proxy(
+    {},
+    {
+      has: () => true,
+      get: (_, key) => (key === 'globalThis' ? context : queues[key]?.shift()),
+      set: (_, key, value) => seen.push([key, value]) > 0,
+    },
+  )
+  new Function('scope', `with (scope) { ${output} }`)(context)
+  return seen
 }

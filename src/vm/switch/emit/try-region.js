@@ -355,20 +355,62 @@ export class TryRegions {
   // handler-pop; what follows belongs to the enclosing context. A finally region's tail is
   // `continuation = literal` and handler-pop in either order, then the jump to the finalizer;
   // the normal literal completes the statement, any other names a pad that re-issues the exit
-  // in the enclosing context, so the pad is walked here, in place.
+  // in the enclosing context, so the pad is walked here, in place. A pad the finalizer never
+  // resumes at is unreachable: the finalizer's own exit overrides this one (`overriddenExit`).
   *renderRegionExit(block, region, context, stopIds) {
     if (region.kind === 'catch')
       return yield* this.renderCatchExit(block, region, context, stopIds)
-    const { statements, literal } = this.readFinallyTail(block, region, context)
+    const { statements, literal, payloadPc } = this.readFinallyTail(
+      block,
+      region,
+      context,
+    )
     const landing = this.state.nodeForPc(literal)
     if (landing.id === region.normalEnd)
       return { statements, nextBlockId: landing.id, terminated: false }
+    if (!this.state.reachablePcs.has(landing.startPc))
+      return {
+        statements: [
+          ...statements,
+          this.overriddenExit(landing, region, context, payloadPc),
+        ],
+        nextBlockId: null,
+        terminated: true,
+      }
     const pad = yield {
       start: landing.id,
       stops: stopIds,
       context: this.exitContext(region, context, region),
     }
     return { ...pad, statements: [...statements, ...pad.statements] }
+  }
+
+  // An exit whose finalizer never completes, so nothing runs where it leads; native `finally`
+  // overrides it the same way. A routed return returns the payload its tail wrote; any other is the
+  // `break` or `continue` its pad's jumps lead to, or, where no enclosing statement ends there (that
+  // code is unreachable too), a `return`, which only ends the protected block.
+  overriddenExit(landing, region, context, payloadPc) {
+    const { state } = this
+    if (payloadPc !== null)
+      return t.returnStatement(
+        state.frame.variables.write(payloadPc, region.payload),
+      )
+    const exit = this.exitContext(region, context, region)
+    const seen = new Set()
+    let pad = landing
+    while (!seen.has(pad.id)) {
+      seen.add(pad.id)
+      const transfer = state.loopTransfer(exit, pad.id)
+      if (transfer) return state.transferTo(transfer.kind, transfer.loop, exit)
+      if (!state.isJumpStep(pad)) break
+      pad = state.nodeForPc(pad.instruction.operation.target)
+    }
+    if (state.frame.region)
+      decline(
+        'unemittable-structured-control',
+        `Exit to ${landing.startPc} overridden by its finalizer leaves a region`,
+      )
+    return t.returnStatement()
   }
 
   // What follows a pop runs in the enclosing context. It is no longer protected, yet it is
@@ -436,6 +478,7 @@ export class TryRegions {
     const statements = []
     let current = block
     let literal = null
+    let payloadPc = null
     let popped = false
     for (;;) {
       const leaf = current.instruction
@@ -454,9 +497,10 @@ export class TryRegions {
         current === block &&
         leaf.operation.destination === region.payload &&
         leaf.operation.value.kind === 'register'
-      )
+      ) {
+        payloadPc = leaf.pc
         this.state.renderInstruction(leaf, statements)
-      else if (step === 'continuation' && literal === null)
+      } else if (step === 'continuation' && literal === null)
         literal = leaf.operation.value.value
       else if (step === 'step') {
         // A jump step between two steps of the tail.
@@ -468,7 +512,7 @@ export class TryRegions {
         )
       current = this.tailNext(current, region)
     }
-    return { statements, literal }
+    return { statements, literal, payloadPc }
   }
 
   // The one straight-line successor of a tail case.

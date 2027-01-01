@@ -2,6 +2,7 @@ import {
   armWalk,
   closeConditionals,
   enclosingStops,
+  leavingRoutes,
   twoWayTests,
 } from './conditionals.js'
 import { FunctionGraph, normalAdjacency } from './graph.js'
@@ -86,8 +87,8 @@ function findNaturalLoops(view, statementRegions) {
 // run, or a conditional whose arm reaches the run while the conditional closes elsewhere and no
 // inner loop holding it ends at the run. Only then is the run the loop's update, published as its
 // continue target; otherwise the run is ordinary body code.
-function publishContinueTargets(loops, conditionals, graph) {
-  const normal = normalAdjacency(graph.adjacency)
+function publishContinueTargets(loops, conditionals, view, statements) {
+  const normal = normalAdjacency(view.graph.adjacency)
   const reaches = (start, blocked, goal) => {
     const seen = new Set()
     const work = [start]
@@ -130,7 +131,13 @@ function publishContinueTargets(loops, conditionals, graph) {
             return false
           const stops = stopsOf(conditional.testBlockId)
           if (stops.has(conditional.mergeBlockId)) return false
-          const blocked = new Set([...stops, conditional.mergeBlockId])
+          // A `continue` through an outer finalizer is its try's (`continues`).
+          const blocked = new Set([
+            ...stops,
+            conditional.mergeBlockId,
+            ...leavingRoutes(view, statements, conditional.testBlockId, stops)
+              .finalizers,
+          ])
           blocked.delete(target)
           return conditional.startIds.some((start) =>
             reaches(start, blocked, target),
@@ -227,7 +234,7 @@ function findConditionals(view, statements, loops, switches, switchBlocks) {
   const tests = twoWayTests(view.blocks, view.edges, view.graph, switches)
   return closeConditionals(
     tests,
-    enclosingStops(tests, loops, switches, statements),
+    enclosingStops(tests, view, { loops, switches, statements }),
     armWalk(view.blocks, view.graph, view.loopHeads),
     [...labeledRows(statements), ...switchBlocks],
     view.dom,
@@ -310,7 +317,8 @@ export function planStatements(functionRecord, cases, solved) {
   publishContinueTargets(
     loops,
     continueStatements(conditionals, switches, view.graph),
-    view.graph,
+    view,
+    statements,
   )
   const regions = [...conditionals, ...switches, ...loops]
   const opaque = opaqueRow(regions, blocks)

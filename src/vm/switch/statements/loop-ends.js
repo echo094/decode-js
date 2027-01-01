@@ -104,11 +104,29 @@ export class LoopEnds {
       [...members].some(
         (id) =>
           (id !== test && !enteredOnlyFromArms(id)) ||
+          !this.closesAsExpression(id, merge) ||
           STATEMENT_KINDS.has(this.view.lastLeaf(id).operation.kind),
       )
     )
       return null
     return [...members]
+  }
+
+  // Whether the test at `id` is a `?:` or a short circuit: its arms first meet at one block.
+  closesAsExpression(id, merge) {
+    const next = this.view.normalNext(id)
+    if (next.length !== 2) return true
+    const [branchId, fallthroughId] = next
+    return (
+      closeConditional(
+        { testBlockId: id, branchId, fallthroughId },
+        {
+          adjacency: this.view.normalEdges,
+          throughJumps: this.view.throughJumps,
+        },
+        { stops: new Set([merge]), dom: this.view.dom },
+      ).merge !== null
+    )
   }
 
   // The test and the blocks of its two arms short of the merge, when each block is in one arm

@@ -12,6 +12,7 @@ The result-aware `jsconfuser-vm` target is listed in the dedicated section below
 | `-t` | target |
 |---|---|
 | `common` | frequently-seen local obfuscation, not tied to any one tool — unreachable code, nested blocks, constant expressions, raw strings |
+| `cy-jsvmp` | programs encoded by [cy_jsvmp](https://github.com/2833844911/cy_jsvmp) (`main_pro.js`, `jiamian.js` or `jiajianbian.js`) or by the service jsvmp.com, decoded whole or returned unchanged |
 | `jjencode` | jjencode, in the variant emitted by sojson.com |
 | `sojson` | sojson |
 | `sojsonv7` | sojson v7 |
