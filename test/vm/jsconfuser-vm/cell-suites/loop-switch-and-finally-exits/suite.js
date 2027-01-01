@@ -5,19 +5,34 @@ export default {
   files: {
     cells: [
       {
-        sources: ['exits-overridden-by-finally', 'exits-through-outer-finally'],
+        sources: [
+          'switch-before-loop-tail',
+          'exits-overridden-by-finally',
+          'exits-through-outer-finally',
+        ],
         profile: 'baseline',
         seeds: [1],
       },
     ],
   },
   cases: {
+    'switch-before-loop-tail':
+      "A switch whose bodies run into a loop's last statement ends there. Proved: the clause test in switch-bodies.",
     'exits-overridden-by-finally':
       'An exit whose finalizer never completes is written natively. Proved: the overridden exit in try-region.',
     'exits-through-outer-finally':
       'Tests in an inner try close inside it, never at an outer finalizer. Proved: the leaving routes in conditionals.',
   },
+  indicators: {
+    'switch-before-loop-tail': ['ifs', 'switches', 'labels', 'loops'],
+  },
   proofs: [
+    {
+      claim: 'switch-before-loop-tail',
+      file: 'src/vm/switch/statements/switch-bodies.js',
+      find: 'if (!found || found.has(candidate) || this.inClause(candidate)) continue',
+      replace: 'if (!found || found.has(candidate)) continue',
+    },
     {
       claim: 'exits-overridden-by-finally',
       file: 'src/vm/switch/emit/try-region.js',

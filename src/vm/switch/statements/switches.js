@@ -1,5 +1,11 @@
-import { armWalk, closeConditional, loopStops } from './conditionals.js'
-import { laterEnds, successorMap, walkForward } from './graph.js'
+import {
+  armWalk,
+  closeConditional,
+  loopBounds,
+  loopStops,
+  trailingRuns,
+} from './conditionals.js'
+import { SwitchBodies } from './switch-bodies.js'
 import { isJumpStep } from '../model/model.js'
 
 // Switch regions: a chain of strict-equality tests on one discriminant, read back as a `switch`.
@@ -293,16 +299,32 @@ class SwitchFinder {
     return null
   }
 
-  // A chain is a switch only when a test's arms meet without a first block.
+  // Where a test's arms first meet short of `stops`; null when they meet without a first block.
+  mergeOf(test, stops) {
+    return closeConditional(
+      test,
+      { adjacency: this.arms, throughJumps: this.throughJumps },
+      {
+        stops,
+        dom: this.view.dom,
+      },
+    ).merge
+  }
+
+  // A chain is a switch only when a test's arms meet without a first block. A loop's trailing run
+  // is a stop, though it may be the code after the switch: arms that first meet at a case's body
+  // only because another route into that run is not followed meet without a first block too.
   unmerged(chain) {
-    return chain.some(
-      (test) =>
-        !closeConditional(
-          test,
-          { adjacency: this.arms, throughJumps: this.throughJumps },
-          { stops: this.stopsOf(test.testBlockId), dom: this.view.dom },
-        ).merge,
-    )
+    const bodies = new Set(chain.map(({ match }) => this.stepsTo(match).entry))
+    return chain.some((test) => {
+      const { testBlockId } = test
+      const merge = this.mergeOf(test, this.stopsOf(testBlockId))
+      return (
+        !merge ||
+        (bodies.has(merge) &&
+          !this.mergeOf(test, new Set(loopBounds(this.loops, testBlockId))))
+      )
+    })
   }
 
   // The switch region a chain heads, and the labeled block its later ends need; null when the
@@ -321,12 +343,10 @@ class SwitchFinder {
     })
     if (cases.some(({ value }) => value === undefined)) return null
     const miss = this.stepsTo(chain.at(-1).miss)
-    const bodies = new SwitchBodies(
-      this,
-      cases,
-      miss,
-      this.stopsOf(head.testBlockId),
-    )
+    const bodies = new SwitchBodies(this, cases, miss, {
+      stops: this.stopsOf(head.testBlockId),
+      runs: trailingRuns(this.loops, head.testBlockId),
+    })
     const bounds = bodies.bounds()
     if (!bounds) return null
     const { end, members, blockEnds } = bounds
@@ -389,189 +409,5 @@ class SwitchFinder {
       if (result.labeled) labeled.push(result.labeled)
     }
     return { regions, labeled }
-  }
-}
-
-// The case bodies of one switch chain: where they end, the members they hold and which body falls
-// into which.
-class SwitchBodies {
-  constructor(finder, cases, miss, stops) {
-    this.finder = finder
-    this.stops = stops
-    this.chainBlocks = new Set([
-      ...cases.flatMap(({ testBlockId, runBlockIds, stepBlockIds }) => [
-        testBlockId,
-        ...runBlockIds,
-        ...stepBlockIds,
-      ]),
-      ...miss.steps,
-    ])
-    this.entries = [
-      ...new Set([
-        ...cases.map(({ entryBlockId }) => entryBlockId),
-        miss.entry,
-      ]),
-    ]
-  }
-
-  targets(id) {
-    return (this.finder.normal.get(id) ?? []).map(({ target }) => target)
-  }
-
-  // Members for an end: what the bodies reach before it or a stop. A labeled exit's later ends are
-  // stops as well, so the members end at the switch's own end.
-  reachedBefore(end, laterEnds = []) {
-    const open = (id) =>
-      id !== end && !this.stops.has(id) && !laterEnds.includes(id)
-    const members = new Set()
-    const work = this.entries.filter(open)
-    while (work.length) {
-      const id = work.pop()
-      if (members.has(id)) continue
-      members.add(id)
-      for (const { target } of this.finder.routes(id))
-        if (open(target)) work.push(target)
-    }
-    return members
-  }
-
-  // The members for an end, closed against entry from anywhere but the chain; null when not.
-  membersFor(end, laterEnds = []) {
-    const members = this.reachedBefore(end, laterEnds)
-    const closed = [...members].every(
-      (id) =>
-        !this.chainBlocks.has(id) &&
-        this.finder.predecessors
-          .get(id)
-          .every((pred) => members.has(pred) || this.chainBlocks.has(pred)),
-    )
-    return closed ? members : null
-  }
-
-  // The switch's end, its members and its labeled later ends; null when the bodies are not closed.
-  // The end is the nearest block the bodies leave to: the one leaving the fewest members. With none,
-  // every body leaves by a transfer.
-  bounds() {
-    const everything = this.membersFor(null)
-    const candidates = [
-      ...new Set([
-        ...[...(everything ?? [])].flatMap((id) => this.targets(id)),
-        ...this.entries,
-      ]),
-    ]
-    let end = null
-    let members = everything
-    for (const candidate of candidates) {
-      const found = this.membersFor(candidate)
-      if (!found || found.has(candidate)) continue
-      if (end === null || found.size < members.size) {
-        end = candidate
-        members = found
-      }
-    }
-    if (members === null) return null
-    if (end === null) return { end, members, blockEnds: [] }
-    return this.labeledBounds(end, members, candidates)
-  }
-
-  // Whether the walk from `entry` reaches `candidate` before `end`, a stop or a block of `avoid`.
-  reaches(entry, candidate, end, avoid = []) {
-    const seen = new Set()
-    const work = [entry]
-    while (work.length) {
-      const id = work.pop()
-      if (id === candidate) return true
-      if (
-        seen.has(id) ||
-        this.stops.has(id) ||
-        id === end ||
-        avoid.includes(id)
-      )
-        continue
-      seen.add(id)
-      work.push(...this.targets(id))
-    }
-    return false
-  }
-
-  // Whether two clause bodies reach `candidate`, neither through another clause's entry: no clause
-  // can hold code two of them run without falling into each other, so it follows the switch.
-  sharedTail(candidate, end) {
-    if (this.entries.includes(candidate)) return false
-    const reaching = this.entries.filter((entry) =>
-      this.reaches(
-        entry,
-        candidate,
-        end,
-        this.entries.filter((other) => other !== entry),
-      ),
-    )
-    return reaching.length > 1
-  }
-
-  // A labeled exit past the switch's tail leaves the tail's members open, so the end found first is
-  // past the tail. The end is then the nearest block every clause body reaches, or that several
-  // share (`sharedTail`), and the blocks a body jumps to past it are later ends, each a labeled
-  // block headed by the switch.
-  labeledBounds(end, members, candidates) {
-    const targets = successorMap(this.finder.normal)
-    let blockEnds = []
-    for (const candidate of candidates) {
-      if (candidate === end || this.stops.has(candidate)) continue
-      if (
-        !this.entries.every((entry) => this.reaches(entry, candidate, end)) &&
-        !this.sharedTail(candidate, end)
-      )
-        continue
-      // What the bodies reach and the end's own walk does not: the code a labeled exit leaves.
-      const after = new Set(
-        walkForward(candidate, targets, new Set(), this.stops),
-      )
-      const inside = new Set(
-        [...this.reachedBefore(candidate)].filter((id) => !after.has(id)),
-      )
-      const ends = laterEnds(inside, candidate, targets, this.stops)
-      if (!ends.length) continue
-      const found = this.membersFor(candidate, ends)
-      if (!found || found.has(candidate)) continue
-      if (!blockEnds.length || found.size < members.size) {
-        end = candidate
-        members = found
-        blockEnds = ends
-      }
-    }
-    return { end, members, blockEnds }
-  }
-
-  // Which entry each body falls into: the one other entry its walk reaches before the end; null
-  // when a body reaches several.
-  fallsInto(end) {
-    const fallsInto = new Map()
-    for (const start of this.entries) {
-      if (start === end) continue
-      const reached = this.entriesReached(start, end)
-      if (reached.size > 1) return null
-      if (reached.size === 1) fallsInto.set(start, [...reached][0])
-    }
-    return fallsInto
-  }
-
-  // The other entries the clause at `start` reaches before `end` or a stop.
-  entriesReached(start, end) {
-    const reached = new Set()
-    const seen = new Set()
-    const work = [start]
-    while (work.length) {
-      const id = work.pop()
-      if (seen.has(id)) continue
-      seen.add(id)
-      for (const target of this.targets(id)) {
-        if (target === end || this.stops.has(target)) continue
-        if (this.entries.includes(target) && target !== start)
-          reached.add(target)
-        else work.push(target)
-      }
-    }
-    return reached
   }
 }

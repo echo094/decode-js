@@ -6,6 +6,10 @@ import {
   switchInFunction,
   runSwitch,
   runRoutes,
+  literalOf,
+  compareInto,
+  placed,
+  writesOf,
 } from '../models.js'
 
 test("a switch's own break past a later clause takes no labeled block", () => {
@@ -221,5 +225,65 @@ test.each([
       ['R1', 'R2', 'D', 'T', 'E'],
       written.map((names, index) => [{ X: index + 1 }, names]),
     )
+  },
+)
+
+// `for (i = 0; i < 4; i++) { switch (i) { <first> case 1: case 2: A = i; break; default: B = i; }
+// C = i; }` in the compiler's layout: every body goes on to `C = i`, which ends at the loop's only
+// back edge as an update does. `case 0: continue;` as `first` jumps to the update itself.
+const caseTest = (value, match) => [
+  literalOf(value, 2),
+  compareInto(3, '===', 0, 2),
+  { kind: 'branch', condition: 3, when: 'true', target: match },
+]
+const write = (name) => ({ kind: 'global-write', name, source: 0 })
+
+test.each([
+  [
+    'every body running into it',
+    [],
+    ['B0', 'C0', 'A1', 'C1', 'A2', 'C2', 'B3', 'C3'],
+  ],
+  [
+    'a body continuing past it',
+    caseTest(0, 'update'),
+    ['A1', 'C1', 'A2', 'C2', 'B3', 'C3'],
+  ],
+])(
+  "a switch before a loop's last statement ends at that statement: %s",
+  (name, first, expected) => {
+    const operations = placed([
+      literalOf(0, 0),
+      'head',
+      literalOf(4, 1),
+      compareInto(2, '<', 0, 1),
+      { kind: 'branch', condition: 2, when: 'false', target: 'end' },
+      ...first,
+      ...caseTest(1, 'shared'),
+      ...caseTest(2, 'shared'),
+      { kind: 'jump', target: 'default' },
+      'shared',
+      write('A'),
+      { kind: 'jump', target: 'last' },
+      'default',
+      write('B'),
+      'last',
+      write('C'),
+      'update',
+      literalOf(1, 2),
+      compareInto(0, '+', 0, 2),
+      { kind: 'jump', target: 'head' },
+      'end',
+      literalOf(undefined, 2),
+      { kind: 'return', source: 2 },
+    ])
+    const { output } = emitVmSwitchProgram(casesOf(operations, 4))
+    expect(output).toMatch(
+      /case 1:\s*case 2:\s*globalThis\["A"\] = \w+;\s*break;/,
+    )
+    expect(output).toMatch(
+      /default:\s*globalThis\["B"\] = \w+;\s*\}\s*globalThis\["C"\] = \w+;/,
+    )
+    expect(writesOf(output).map((entry) => entry.join(''))).toEqual(expected)
   },
 )

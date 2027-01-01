@@ -78,13 +78,21 @@ function completingTails(view, record, end) {
 
 // The heads, ends and trailing-run heads of every loop whose body holds `id`.
 export function loopStops(loops, id) {
+  return [...loopBounds(loops, id), ...trailingRuns(loops, id)]
+}
+
+// The heads and ends alone: what a jump there always is, whatever the trailing run proves to be.
+export function loopBounds(loops, id) {
   return loops
     .filter((loop) => loop.bodyBlockIds.includes(id))
-    .flatMap((loop) => [
-      loop.headerBlockId,
-      loop.continuationBlockId,
-      loop.trailing[0],
-    ])
+    .flatMap((loop) => [loop.headerBlockId, loop.continuationBlockId])
+    .filter(Boolean)
+}
+
+export function trailingRuns(loops, id) {
+  return loops
+    .filter((loop) => loop.bodyBlockIds.includes(id))
+    .map((loop) => loop.trailing[0])
     .filter(Boolean)
 }
 
