@@ -1,6 +1,13 @@
 import { test, expect } from 'vitest'
 import { emitVmSwitchProgram } from '../../../../../src/vm/switch/to-source.js'
-import { runSource, casesOf, runRoutes } from '../models.js'
+import {
+  runSource,
+  casesOf,
+  runRoutes,
+  literalOf,
+  placed,
+  writesOf,
+} from '../models.js'
 
 test('a labeled exit out of a try past its tail ends a labeled block around the try', () => {
   // The compiler's `L: { try { if (C) break L; } finally { } TAIL = 'tail'; } END = 'end';`: the
@@ -345,4 +352,68 @@ test("a labeled exit from a catch is found through the catch's own route", () =>
       [{ X: 0, T: 0 }, ['R4', 'E']],
     ],
   )
+})
+
+// `if (<name>) <the exit whose pad is at `pad`>;` in an inner try with a finally around it: both
+// handlers popped, the finalizer's continuation r1 written, then `next`.
+const guard = (name, pad, next) => [
+  { kind: 'global-read', destination: 0, name },
+  { kind: 'branch', condition: 0, when: 'false', target: next },
+  { kind: 'handler-pop' },
+  literalOf({ place: pad }, 1),
+  { kind: 'handler-pop' },
+  { kind: 'jump', target: 'finalizer' },
+  next,
+]
+
+test("an inner try's exits through an outer finalizer are guards inside the inner try", () => {
+  // The compiler's `while (W) { try { try { if (C) continue; if (D) break; A = 'a'; } catch (e) {
+  // X = 'x'; } } finally { F = 'f'; } }`: both exits run the finalizer, yet no test inside the inner
+  // try closes there.
+  const operations = placed([
+    'head',
+    { kind: 'global-read', destination: 0, name: 'W' },
+    { kind: 'branch', condition: 0, when: 'false', target: 'break' },
+    {
+      kind: 'finally-setup',
+      target: 'finalizer',
+      continuation: 1,
+      payload: 2,
+      throwPad: 'rethrow',
+    },
+    { kind: 'catch-setup', target: 'handler', exceptionRegister: 3 },
+    ...guard('C', 'continue', 'second'),
+    ...guard('D', 'break', 'rest'),
+    literalOf('a', 0),
+    { kind: 'global-write', name: 'A', source: 0 },
+    { kind: 'handler-pop' },
+    { kind: 'jump', target: 'after' },
+    'handler',
+    literalOf('x', 0),
+    { kind: 'global-write', name: 'X', source: 0 },
+    'after',
+    { kind: 'handler-pop' },
+    literalOf({ place: 'continue' }, 1),
+    { kind: 'jump', target: 'finalizer' },
+    'finalizer',
+    literalOf('f', 0),
+    { kind: 'global-write', name: 'F', source: 0 },
+    { kind: 'indirect-jump', source: 1 },
+    'rethrow',
+    { kind: 'throw', source: 2 },
+    'continue',
+    { kind: 'jump', target: 'head' },
+    'break',
+    literalOf(undefined, 0),
+    { kind: 'return', source: 0 },
+  ])
+  const { output } = emitVmSwitchProgram(casesOf(operations, 4))
+  expect(output).toMatch(/if \(C\) \{\s*continue;\s*\}/)
+  expect(output).toMatch(/if \(D\) \{\s*break;\s*\}/)
+  const writes = writesOf(output, {
+    W: [1, 1, 1],
+    C: [1, 0, 0],
+    D: [0, 1],
+  })
+  expect(writes.map(([key]) => key).join('')).toBe('FAFF')
 })

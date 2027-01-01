@@ -5,7 +5,7 @@ export default {
   files: {
     cells: [
       {
-        sources: ['exits-overridden-by-finally'],
+        sources: ['exits-overridden-by-finally', 'exits-through-outer-finally'],
         profile: 'baseline',
         seeds: [1],
       },
@@ -14,6 +14,8 @@ export default {
   cases: {
     'exits-overridden-by-finally':
       'An exit whose finalizer never completes is written natively. Proved: the overridden exit in try-region.',
+    'exits-through-outer-finally':
+      'Tests in an inner try close inside it, never at an outer finalizer. Proved: the leaving routes in conditionals.',
   },
   proofs: [
     {
@@ -21,6 +23,12 @@ export default {
       file: 'src/vm/switch/emit/try-region.js',
       find: '!this.state.reachablePcs.has(landing.startPc)',
       replace: 'false',
+    },
+    {
+      claim: 'exits-through-outer-finally',
+      file: 'src/vm/switch/statements/conditionals.js',
+      find: 'finalizers.add(view.graph.byPc.get(record.target).id)',
+      replace: '',
     },
   ],
 }
