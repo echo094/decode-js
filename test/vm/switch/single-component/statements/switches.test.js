@@ -287,3 +287,79 @@ test.each([
     expect(writesOf(output).map((entry) => entry.join(''))).toEqual(expected)
   },
 )
+
+test.each([
+  [
+    // `switch (X) { case 1: while (N < 2) { A = N; N = N + 1; } break; case 2: B; case 3: C; break;
+    // default: D; } E;`
+    'the first clause',
+    ['loop', 'B', 'C', 'D'],
+    [
+      ['A0', 'A1', 'E0'],
+      ['B0', 'C0', 'E0'],
+      ['C0', 'E0'],
+      ['D0', 'E0'],
+    ],
+  ],
+  [
+    // The same with the loop as the default, after `case 3: D; break;`.
+    'the last clause',
+    ['B', 'C', 'D', 'loop'],
+    [
+      ['B0', 'C0', 'E0'],
+      ['C0', 'E0'],
+      ['D0', 'E0'],
+      ['A0', 'A1', 'E0'],
+    ],
+  ],
+])(
+  'a loop that ends a clause ends where the switch does: %s',
+  (name, bodies, expected) => {
+    // N is r5, X is r4, and the other writes are of r0, 0.
+    const loop = [
+      'head',
+      literalOf(2, 1),
+      compareInto(3, '<', 5, 1),
+      { kind: 'branch', condition: 3, when: 'false', target: 'exit' },
+      { kind: 'global-write', name: 'A', source: 5 },
+      literalOf(1, 2),
+      compareInto(5, '+', 5, 2),
+      { kind: 'jump', target: 'head' },
+      'exit',
+      { kind: 'jump', target: 'end' },
+    ]
+    const bodyOf = (body, index) => [
+      `body${index}`,
+      ...(body === 'loop' ? loop : [write(body)]),
+      ...(['C', 'D'].includes(body) ? [{ kind: 'jump', target: 'end' }] : []),
+    ]
+    const test = (value, match) => [
+      literalOf(value, 2),
+      compareInto(3, '===', 4, 2),
+      { kind: 'branch', condition: 3, when: 'true', target: match },
+    ]
+    const operations = placed([
+      { kind: 'global-read', destination: 4, name: 'X' },
+      literalOf(0, 0),
+      literalOf(0, 5),
+      ...test(1, 'body0'),
+      ...test(2, 'body1'),
+      ...test(3, 'body2'),
+      { kind: 'jump', target: 'body3' },
+      ...bodies.flatMap(bodyOf),
+      'end',
+      write('E'),
+      literalOf(undefined, 2),
+      { kind: 'return', source: 2 },
+    ])
+    const { output } = emitVmSwitchProgram(casesOf(operations, 6))
+    expect(output).toContain('switch (')
+    expect(output).toMatch(/while \(\w+ < 2\)/)
+    expect(output).not.toMatch(/__recovered_(?:loop|switch|block)_/)
+    expect(
+      expected.map((_, index) =>
+        writesOf(output, { X: [index + 1] }).map((entry) => entry.join('')),
+      ),
+    ).toEqual(expected)
+  },
+)
