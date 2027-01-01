@@ -72,6 +72,16 @@ function makeExecutionContext(hostProfile, browser) {
   return { context: vm.createContext(window), window }
 }
 
+// A browser-like host whose global object is an ordinary object and is `window` itself. The global
+// of a contextified sandbox intercepts property access, and a program whose objects inherit from the
+// global can lose writes there that it keeps in a browser.
+function makeOrdinaryGlobal() {
+  const context = vm.createContext(vm.constants.DONT_CONTEXTIFY)
+  const host = { TEST_OUTPUT: null, performance, atob, btoa }
+  Object.assign(context, host, { window: context, self: context })
+  return { context, window: context }
+}
+
 function observe(window, actions) {
   if (!actions?.length) return project(window.TEST_OUTPUT)
   const result = {}
@@ -94,8 +104,14 @@ function observe(window, actions) {
   return result
 }
 
-export function runOracle(program, oracle = {}, { browser = false } = {}) {
-  const { context, window } = makeExecutionContext(oracle.hostProfile, browser)
+export function runOracle(
+  program,
+  oracle = {},
+  { browser = false, ordinaryGlobal = false } = {},
+) {
+  const { context, window } = ordinaryGlobal
+    ? makeOrdinaryGlobal()
+    : makeExecutionContext(oracle.hostProfile, browser)
   try {
     vm.runInContext(program, context, { timeout: scriptTimeout })
     return { ok: true, value: observe(window, oracle.actions) }
